@@ -2091,35 +2091,39 @@ void rms_rows(const float* x, int64_t xs, const float* gamma, float eps, int n, 
     check("rms_rows");
 }
 
-// STRATA_INK_MIX1=0: the mix's two launches (part + out / rows) instead of one (HIP: always the two)
+// STRATA_INK_MIX1=0: the mix's two launches (part + out / rows) instead of one.  HIP: the two unless STRATA_INK_MIX1=1
+// (opt-in there: add_release / spin_until / ld_cg have AMD paths, the grid's blocks are all resident at once)
 bool mix1_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("STRATA_INK_MIX1");
 #if defined(__HIP_PLATFORM_AMD__)
-    return false;
+        return v != nullptr && std::atoi(v) != 0;
 #else
-    static const bool on = [] { const char* v = std::getenv("STRATA_INK_MIX1"); return v == nullptr || std::atoi(v) != 0; }();
-    return on;
+        return v == nullptr || std::atoi(v) != 0;
 #endif
+    }();
+    return on;
 }
 
 // mix_tok_fused_kernel's row counters (rows <= 8: A's arrivals, B's, C's jobs past the wait; back to 0 by the end of a
 // launch; one stream a device)
 __device__ unsigned g_mix_cnt[24];
 unsigned* mix_counters() {
-#if defined(__HIP_PLATFORM_AMD__)
-    return nullptr;   // (mix1_on() is false there)
-#else
     static unsigned* p[64] = {};
     int d = 0;
     if (cudaGetDevice(&d) != cudaSuccess || d < 0 || d >= 64) {
         cudaGetLastError();
         return nullptr;
     }
+#if defined(__HIP_PLATFORM_AMD__)
+    if (p[d] == nullptr && hipGetSymbolAddress((void**) &p[d], HIP_SYMBOL(g_mix_cnt)) != hipSuccess) {
+#else
     if (p[d] == nullptr && cudaGetSymbolAddress((void**) &p[d], g_mix_cnt) != cudaSuccess) {
+#endif
         cudaGetLastError();
         p[d] = nullptr;
     }
     return p[d];
-#endif
 }
 
 size_t mix_part_floats(int T, int n_embd) { return (size_t) T * ((n_embd + kMixChunk - 1) / kMixChunk) * kMixSums; }
