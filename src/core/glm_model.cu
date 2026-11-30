@@ -4699,7 +4699,9 @@ bool strata::core::Glm5Model::load_pack(const std::string& pack_dir, int64_t max
     dt_rows_.clear();
     dt_exl3_ = false;
     const auto dt_note = [&](const std::string& name, uint64_t nbytes, int si, uint64_t src) {
-        const int il = name.rfind("blk.", 0) == 0 ? std::atoi(name.c_str() + 4) : -1;
+        // (qwen4exp: blk.1.ple_* are the fast state's own pointers, not a layer's - never lent)
+        const int il = name.rfind("blk.", 0) == 0 && name.find(".ple_") == std::string::npos
+                           ? std::atoi(name.c_str() + 4) : -1;
         dt_rows_.push_back(DtRow{il, at, nbytes, si, src});
     };
     for (const auto& r : rows) {

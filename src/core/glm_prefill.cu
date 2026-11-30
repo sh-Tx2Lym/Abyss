@@ -2593,7 +2593,7 @@ bool Glm5Model::dt_prepare(std::string& err) {
     // (the models whose prompt layers read every weight through FastState::Layer: deepseek41, deepseek4, glm5-next and
     // the qwen35moe family; hy4 and inkling keep theirs elsewhere, the dense qwen35 places its FFN itself; a split's
     // parts pipeline their chunks - not yet)
-    const bool arch_ok = g_.dsv4() || ((g_.arch == 0 || g_.qwen35()) && g_.n_expert > 0 && !g_.loop && !g_.ink && !g_.q4x &&
+    const bool arch_ok = g_.dsv4() || ((g_.arch == 0 || g_.qwen35()) && g_.n_expert > 0 && !g_.loop && !g_.ink &&
                                                   !g_.laguna);
     if (!arch_ok) { err = "not this model (DeepSeek V4 / V4.1, GLM-5.3 and the qwen35moe models only)"; return false; }
     if (split_next_ != nullptr || n_parts_ != 1 || l0_ != 0 || l1_ != g_.n_layers) { err = "one GPU only"; return false; }
