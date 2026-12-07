@@ -3899,7 +3899,9 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                                       g.norm_eps, ib, sh, F->q4_cos, F->q4_sin, (void*) s);
         const int64_t wmax = sh.idx_top_k + sh.idx_block - 1;   // the rows below see every cell
         const int nd = (int) std::max<int64_t>(0, std::min<int64_t>(tn, wmax - pt0));
+        S->mark("qsa_keys", s);   // A39 prof: the indexer keys
         if (nd > 0) q35::attn_prompt(q, Ly.kc, Ly.vc, g.n_head, g.attn_head_kv, D, pt0, nd, scale, ao, s, q35_kv_);
+        S->mark("qsa_dense", s);   // A39 prof: the first rows' full attention
         const int ns = tn - nd;
         if (ns <= 0) return true;
         float* iq = Q.iq;
@@ -3907,6 +3909,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         k::rms_norm_weighted(iq, Ly.q4_iqn, (int64_t) ns * IH, ID, g.norm_eps, (void*) s);
         k::rope_neox_apply(iq, iq, (int64_t) ns * IH, ID, g.n_rot, F->q4_cos, F->q4_sin, Q.ipos + (size_t) nd * IH,
                            (void*) s);
+        S->mark("qsa_iq", s);   // A39 prof: the indexer queries
         const int G = FastState::kQ4Grp;
         for (int r0 = 0; r0 < ns; r0 += G) {
             const int ng = std::min(G, ns - r0);
@@ -3917,13 +3920,16 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             k::qsa_block_scores(Ly.q4_pooled, Ly.q4_dead, iq + (size_t) r0 * IH * ID, st, ng, F->q4_max_blocks, sh,
                                 F->q4_pf_scores, (void*) s, reach);
             k::qsa_block_topk(F->q4_pf_scores, st, ng, F->q4_max_blocks, F->q4_cap, sh, F->q4_pf_ids, (void*) s);
+            S->mark("qsa_select", s);   // A39 prof: block scores + top-k
             // the group's rows at once, each over its own selection read in place (else a row at a time through a
             // gathered copy)
             if (qsa_batch && F->q4_pf_part != nullptr &&
                 q35::attn_decode_rows(q + (size_t) (nd + r0) * HDq, Ly.kc, Ly.vc, F->q4_pf_ids, F->q4_cap, st, ng,
                                       F->q4_cap, g.n_head, g.attn_head_kv, D, scale, F->q4_pf_part,
-                                      ao + (size_t) (nd + r0) * HDq, s, 0, q35_kv_))
+                                      ao + (size_t) (nd + r0) * HDq, s, 0, q35_kv_)) {
+                S->mark("qsa_attn", s);   // A39 prof
                 continue;
+            }
             for (int j = 0; j < ng; ++j) {
                 const int t = nd + r0 + j;
                 const int w = (int) k::qsa_selection_width(pt0 + t + 1, sh);
@@ -3931,6 +3937,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                 q35::attn_decode(q + (size_t) t * HDq, F->q4_ks, F->q4_vs, g.n_head, g.attn_head_kv, D, w, scale,
                                  F->q35_part, ao + (size_t) t * HDq, s);
             }
+            S->mark("qsa_attn", s);   // A39 prof
         }
         S->mark("q4_qsa", s);
         return true;
