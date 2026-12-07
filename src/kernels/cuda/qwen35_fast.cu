@@ -2685,10 +2685,10 @@ bool attn_decode_rows(const float* q, const uint16_t* kc, const uint16_t* vc, co
     if (mode != 1 && G % 8 == 0 && G <= 64) return false;
     const int n_chunks = (max_ids + kChunk - 1) / kChunk;
     // heads a block: more share a K / V row load, fewer give more blocks (a token's single row: 1 = attn_part's grid)
-    if (hpw <= 0 || G % hpw != 0 || hpw == 5 || hpw > 6) hpw = rows_hpw(G, rows, n_chunks);
+    if (hpw <= 0 || G % hpw != 0 || hpw == 5 || (hpw > 6 && hpw != 8)) hpw = rows_hpw(G, rows, n_chunks);
     const dim3 grid((unsigned) (n_head / hpw), (unsigned) n_chunks, (unsigned) rows);
 #define Q35_IDS(n, KF, VF) case n: pdl_launch(attn_part_ids_kernel<n, KF, VF>, grid, kWarps * 32, 0, s, q, kc, vc, ids, ld_ids, steps, n_head, n_head_kv, scale, part, n_chunks); break;
-#define Q35_IDS_ALL(KF, VF) switch (hpw) { Q35_IDS(1, KF, VF) Q35_IDS(2, KF, VF) Q35_IDS(3, KF, VF) Q35_IDS(4, KF, VF) Q35_IDS(6, KF, VF) default: return false; }
+#define Q35_IDS_ALL(KF, VF) switch (hpw) { Q35_IDS(1, KF, VF) Q35_IDS(2, KF, VF) Q35_IDS(3, KF, VF) Q35_IDS(4, KF, VF) Q35_IDS(6, KF, VF) Q35_IDS(8, KF, VF) default: return false; }
     switch (kv) {   // (the formats: kv_kf / kv_vf)
         case 0: Q35_IDS_ALL(0, 0) break;
         case 1: Q35_IDS_ALL(1, 1) break;
