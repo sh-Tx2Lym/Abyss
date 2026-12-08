@@ -5202,8 +5202,11 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                     hgemm_q(Ly.beta_w, HV, E, x16, E, B.beta, HV, tn, 0.0f);
                     S->mark("q35_proj", s);
                     q35::conv_rows(B.qkv, tn, C, Ly.conv1d, g.d_conv, Ly.gdn_conv, B.conv, s);
+                    S->mark("gdn_conv", s);   // A39 prof: q35_gdn split (conv / prep / scan; the out norm stays q35_gdn)
                     q35::gdn_prep_gates(B.conv, tn, C, HK, Sd, g.norm_eps, B.alpha, B.beta, Ly.dt_bias, Ly.ssm_a, HV, s);
+                    S->mark("gdn_prep", s);
                     q35::gdn_scan(Ly.gdn_state, B.conv, tn, C, B.alpha, B.beta, Sd, HK, HV, B.o, s);
+                    S->mark("gdn_scan", s);
                     if (g.q4x)   // (qwen4exp: a sigmoid output gate)
                         strata::kernels::gdn_out_norm(B.o, B.z, Ly.ssm_norm, B.y, (int64_t) tn * HV, Sd, g.norm_eps,
                                                       (void*) s);
