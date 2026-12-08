@@ -467,6 +467,249 @@ __global__ void __launch_bounds__(kWarps * 32) attn_part_ids_kernel(const float*
     }
 }
 
+// A39 (Tartarus) - a part: grouped-query sparse attention, a block per (KV head, 256-cell chunk, row) over ALL the
+// group's GG query heads (attn_part_ids_kernel takes hpw heads in registers, a warp a key and a warp_sum a dot: right
+// for a token's row and small groups; for GG >= 8 and many rows the reductions and the per-head K re-reads cost more
+// than the arithmetic).  Here (256 threads, the whole chunk in one pass):
+//   scores  thread t = (quarter t & 3 of the 256 dims, cells t / 4 + 64 j, j < 4): its 64 dims of those 4 K rows
+//           against the GG queries (in LDS, rows padded so the 4 quarters' reads take different banks), GG x 4 partial
+//           dots in registers, then 2 shuffle steps across the 4 quarter lanes -> scores in LDS, cell-major
+//   softmax a warp a head: the chunk's max, exp, sum (the partial's max / sum)
+//   values  thread t = dim t: the chunk's V rows (a coalesced row a cell) times the GG probabilities (float4 reads)
+// The partials and attn_merge_kernel are attn_part_ids's (part layout, kChunk, the empty chunk = max -inf, sum 0,
+// zeros) - NOT its bits (another order of adds).  KF: any K format (kv_ld8); VF: FP16 or int8 (a dim read alone).
+template <int F>
+__device__ __forceinline__ float kv_ld1(const uint16_t* c, size_t ch, int d) {
+    if constexpr (F == 2) {
+        const uint8_t* b = reinterpret_cast<const uint8_t*>(c) + ch * kQ8Row;
+        return (float) reinterpret_cast<const int8_t*>(b + 16)[d] * h2f(reinterpret_cast<const uint16_t*>(b)[d >> 5]);
+    } else {
+        static_assert(F == 0, "kv_ld1: FP16 or int8");
+        return h2f(c[ch * kD + d]);
+    }
+}
+template <int F>
+__device__ __forceinline__ void kv_ld4(const uint16_t* c, size_t ch, int d, float* f) {   // dims d .. d + 3 (d % 4 == 0)
+    if constexpr (F == 2) {
+        const uint8_t* b = reinterpret_cast<const uint8_t*>(c) + ch * kQ8Row;
+        const float s = h2f(reinterpret_cast<const uint16_t*>(b)[d >> 5]);
+        const uint32_t w = *reinterpret_cast<const uint32_t*>(b + 16 + d);
+#pragma unroll
+        for (int i = 0; i < 4; ++i) f[i] = (float) (int8_t) (w >> (8 * i)) * s;
+    } else {
+        static_assert(F == 0, "kv_ld4: FP16 or int8");
+        const uint2 w = *reinterpret_cast<const uint2*>(c + ch * kD + d);
+        f[0] = h2f((uint16_t) w.x);
+        f[1] = h2f((uint16_t) (w.x >> 16));
+        f[2] = h2f((uint16_t) w.y);
+        f[3] = h2f((uint16_t) (w.y >> 16));
+    }
+}
+template <int F, int N>
+__device__ __forceinline__ void kv_ldn(const uint16_t* c, size_t ch, int d, float* f) {   // dims d .. d + N - 1 (d % N == 0)
+    if constexpr (F == 2) {
+        const uint8_t* b = reinterpret_cast<const uint8_t*>(c) + ch * kQ8Row;
+        const float s = h2f(reinterpret_cast<const uint16_t*>(b)[d >> 5]);
+        const int8_t* p = reinterpret_cast<const int8_t*>(b + 16 + d);
+        if constexpr (N == 8) {
+            const uint2 w = *reinterpret_cast<const uint2*>(p);
+#pragma unroll
+            for (int i = 0; i < 4; ++i) { f[i] = (float) (int8_t) (w.x >> (8 * i)) * s; f[4 + i] = (float) (int8_t) (w.y >> (8 * i)) * s; }
+        } else if constexpr (N == 4) {
+            const uint32_t w = *reinterpret_cast<const uint32_t*>(p);
+#pragma unroll
+            for (int i = 0; i < 4; ++i) f[i] = (float) (int8_t) (w >> (8 * i)) * s;
+        } else {
+            const uint16_t w = *reinterpret_cast<const uint16_t*>(p);
+            f[0] = (float) (int8_t) w * s;
+            f[1] = (float) (int8_t) (w >> 8) * s;
+        }
+    } else {
+        static_assert(F == 0, "kv_ldn: FP16 or int8");
+        const uint16_t* p = c + ch * kD + d;
+        if constexpr (N == 8) {
+            const uint4 w = *reinterpret_cast<const uint4*>(p);
+#pragma unroll
+            for (int i = 0; i < 8; ++i) f[i] = h2f(pk_u16(w, i));
+        } else if constexpr (N == 4) {
+            const uint2 w = *reinterpret_cast<const uint2*>(p);
+            f[0] = h2f((uint16_t) w.x); f[1] = h2f((uint16_t) (w.x >> 16));
+            f[2] = h2f((uint16_t) w.y); f[3] = h2f((uint16_t) (w.y >> 16));
+        } else {
+            const uint32_t w = *reinterpret_cast<const uint32_t*>(p);
+            f[0] = h2f((uint16_t) w); f[1] = h2f((uint16_t) (w >> 16));
+        }
+    }
+}
+constexpr int kGQ = 64 + 4;   // a query quarter's LDS stride (floats): 4 quarters at banks 0 / 4 / 8 / 12
+template <int GG, int KF = 0, int VF = 0, int PV = 4>
+__global__ void __launch_bounds__(256) attn_part_ids_grp_kernel(const float* __restrict__ q, const uint16_t* __restrict__ kc,
+                                                                const uint16_t* __restrict__ vc,
+                                                                const int32_t* __restrict__ ids, int ld_ids,
+                                                                const int32_t* __restrict__ steps, int n_head,
+                                                                int n_head_kv, float scale, float* __restrict__ part,
+                                                                int n_chunks) {
+    STRATA_PDL_ENTRY();   // (pdl.hpp: before any global access)
+    static_assert(kChunk == 256 && GG % 4 == 0, "a chunk of 256 cells, a group of 4k heads");
+    __shared__ __align__(16) float sq[GG][4 * kGQ];
+    __shared__ __align__(16) float sp[kChunk][GG];   // scores, then probabilities; cell-major
+    __shared__ int32_t sch[kChunk];                  // the cells' (cell, KV head) rows
+    const int g = blockIdx.x, c = blockIdx.y, r = blockIdx.z, t = threadIdx.x, warp = t >> 5, lane = t & 31;
+    const int n_pos = steps[(size_t) r * 4 + 3];
+    const int t0 = c * kChunk, n = min(n_pos - t0, kChunk);
+    const size_t prow = ((size_t) r * n_head + (size_t) g * GG) * n_chunks + c;   // head g * GG's partial
+    float* const P0 = part + prow * (kD + 2);
+    const size_t hstride = (size_t) n_chunks * (kD + 2);
+    if (n <= 0) {   // past the row's width: the empty partial
+#pragma unroll
+        for (int h = 0; h < GG; ++h) P0[h * hstride + t] = 0.0f;
+        if (t < GG) {
+            P0[t * hstride + kD] = -INFINITY;
+            P0[t * hstride + kD + 1] = 0.0f;
+        }
+        return;
+    }
+    const int32_t* id = ids != nullptr ? ids + (size_t) r * ld_ids : nullptr;   // null: the cells 0 .. n_pos - 1
+    const float* qr = q + ((size_t) r * n_head + (size_t) g * GG) * kD;
+    for (int i = t; i < GG * kD; i += 256) {
+        const int h = i / kD, d = i % kD;
+        sq[h][(d >> 6) * kGQ + (d & 63)] = qr[i] * scale;
+    }
+    sch[t] = t < n ? (id != nullptr ? id[t0 + t] : t0 + t) * n_head_kv + g : 0;
+    __syncthreads();
+    // scores
+    {
+        const int qt = t & 3, cb = t >> 2;
+        float dot[4][GG];
+#pragma unroll
+        for (int j = 0; j < 4; ++j)
+#pragma unroll
+            for (int h = 0; h < GG; ++h) dot[j][h] = 0.0f;
+        size_t ch[4];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) ch[j] = (size_t) sch[cb + 64 * j];
+#pragma unroll 2
+        for (int s8 = 0; s8 < 8; ++s8) {   // 8 dims at a time of the quarter's 64
+            const int col = qt * 8 + s8;   // kv_ld8's 8-dim column (0 .. 31)
+            float kf[4][8];
+#pragma unroll
+            for (int j = 0; j < 4; ++j) kv_ld8<KF>(kc, ch[j], col, kf[j]);
+#pragma unroll
+            for (int h = 0; h < GG; ++h) {
+                const float4 qa = *reinterpret_cast<const float4*>(&sq[h][qt * kGQ + s8 * 8]);
+                const float4 qb = *reinterpret_cast<const float4*>(&sq[h][qt * kGQ + s8 * 8 + 4]);
+#pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    float a = dot[j][h];
+                    a = fmaf(kf[j][0], qa.x, a);
+                    a = fmaf(kf[j][1], qa.y, a);
+                    a = fmaf(kf[j][2], qa.z, a);
+                    a = fmaf(kf[j][3], qa.w, a);
+                    a = fmaf(kf[j][4], qb.x, a);
+                    a = fmaf(kf[j][5], qb.y, a);
+                    a = fmaf(kf[j][6], qb.z, a);
+                    a = fmaf(kf[j][7], qb.w, a);
+                    dot[j][h] = a;
+                }
+            }
+        }
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+#pragma unroll
+            for (int h = 0; h < GG; ++h) {
+                float a = dot[j][h];
+                a += __shfl_xor_sync(0xffffffffu, a, 1);
+                a += __shfl_xor_sync(0xffffffffu, a, 2);
+                dot[j][h] = a;
+            }
+            const int cc = cb + 64 * j;
+            // lane qt writes heads qt, qt + 4, ...
+#pragma unroll
+            for (int h = 0; h < GG; ++h)
+                if ((h & 3) == qt) sp[cc][h] = cc < n ? dot[j][h] : -INFINITY;
+        }
+    }
+    __syncthreads();
+    // softmax a head a warp: a lane 8 cells
+    for (int h = warp; h < GG; h += 8) {
+        float v[8], mx = -INFINITY;
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            v[i] = sp[lane + 32 * i][h];
+            mx = fmaxf(mx, v[i]);
+        }
+        mx = warp_max(mx);   // a chunk with n > 0 has a cell: finite
+        float sum = 0.0f;
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            const float p = lane + 32 * i < n ? expf(v[i] - mx) : 0.0f;
+            sp[lane + 32 * i][h] = p;
+            sum += p;
+        }
+        sum = warp_sum(sum);
+        if (lane == 0) {
+            P0[h * hstride + kD] = mx;
+            P0[h * hstride + kD + 1] = sum;
+        }
+    }
+    __syncthreads();
+    // values: lane = (PV dims of the warp's 32, cell group cg = lane / (32 / PV), PV groups); warp w takes dims 32 w ..;
+    // cells cg, cg + PV, ..; the cell groups' sums meet by log2(PV) shuffle steps
+    {
+        constexpr int kL = 32 / PV;   // lanes a cell group
+        const int dq = lane % kL, cg = lane / kL, d0 = warp * 32 + dq * PV;
+        float acc[PV][GG];
+#pragma unroll
+        for (int e = 0; e < PV; ++e)
+#pragma unroll
+            for (int h = 0; h < GG; ++h) acc[e][h] = 0.0f;
+        constexpr int kU = PV >= 8 ? 2 : 4;
+        for (int c0 = cg; c0 < n; c0 += PV * kU) {
+            float v[kU][PV];
+#pragma unroll
+            for (int u = 0; u < kU; ++u) {
+                const int cc = c0 + PV * u;
+                if (cc < n) kv_ldn<VF, PV>(vc, (size_t) sch[cc], d0, v[u]);
+                else
+#pragma unroll
+                    for (int e = 0; e < PV; ++e) v[u][e] = 0.0f;
+            }
+#pragma unroll
+            for (int u = 0; u < kU; ++u) {
+                const int cc = min(c0 + PV * u, kChunk - 1);   // past n: p 0 (and v 0)
+#pragma unroll
+                for (int h4 = 0; h4 < GG; h4 += 4) {
+                    const float4 p = *reinterpret_cast<const float4*>(&sp[cc][h4]);
+#pragma unroll
+                    for (int e = 0; e < PV; ++e) {
+                        acc[e][h4] = fmaf(p.x, v[u][e], acc[e][h4]);
+                        acc[e][h4 + 1] = fmaf(p.y, v[u][e], acc[e][h4 + 1]);
+                        acc[e][h4 + 2] = fmaf(p.z, v[u][e], acc[e][h4 + 2]);
+                        acc[e][h4 + 3] = fmaf(p.w, v[u][e], acc[e][h4 + 3]);
+                    }
+                }
+            }
+        }
+#pragma unroll
+        for (int e = 0; e < PV; ++e)
+#pragma unroll
+            for (int h = 0; h < GG; ++h) {
+                float a = acc[e][h];
+#pragma unroll
+                for (int o = kL; o < 32; o <<= 1) a += __shfl_xor_sync(0xffffffffu, a, o);
+                acc[e][h] = a;
+            }
+        // lane group cg writes heads cg, cg + PV, .. (a partial row is kD + 2 floats: not 16-byte aligned)
+#pragma unroll
+        for (int h = 0; h < GG; ++h)
+            if (h % PV == cg) {
+                float* o = P0 + h * hstride + d0;
+#pragma unroll
+                for (int e = 0; e < PV; ++e) o[e] = acc[e][h];
+            }
+    }
+}
+
 // grid (n_head, rows), 256 threads (a dim each): the chunks' partials merged (part and out row-major: [row][head])
 __global__ void __launch_bounds__(kD) attn_merge_kernel(const float* __restrict__ part, int n_chunks, float* __restrict__ out) {
     STRATA_PDL_ENTRY();   // (pdl.hpp: before any global access)
@@ -2725,6 +2968,32 @@ static int rows_hpw(int G, int rows, int n_chunks) {
         if (want != 5 && G % want == 0) break;
     return want;
 }
+bool attn_decode_rows_grp(const float* q, const uint16_t* kc, const uint16_t* vc, const int32_t* ids, int ld_ids,
+                          const int32_t* steps, int rows, int max_ids, int n_head, int n_head_kv, int head_dim,
+                          float scale, float* part, float* out, cudaStream_t s, int kv) {
+    if (rows <= 0) return true;
+    if (head_dim != kD || max_ids <= 0 || n_head_kv <= 0 || n_head % n_head_kv != 0) return false;
+    const int G = n_head / n_head_kv;
+    if (G != 8 && G != 12 && G != 16) return false;
+    const int n_chunks = (max_ids + kChunk - 1) / kChunk;
+    const dim3 grid((unsigned) n_head_kv, (unsigned) n_chunks, (unsigned) rows);
+    // values: dims a lane = cell groups (2 / 4 / 8); STRATA_Q35_GRP_PV for trials
+    static const int pv = [] { const char* v = getenv("STRATA_Q35_GRP_PV"); return v ? std::atoi(v) : 4; }();
+#define Q35_GRP1(n, KF, VF, PV) pdl_launch(attn_part_ids_grp_kernel<n, KF, VF, PV>, grid, 256, 0, s, q, kc, vc, ids, ld_ids, steps, n_head, n_head_kv, scale, part, n_chunks)
+#define Q35_GRP(n, KF, VF) case n: if (pv == 2) Q35_GRP1(n, KF, VF, 2); else if (pv == 8) Q35_GRP1(n, KF, VF, 8); else Q35_GRP1(n, KF, VF, 4); break;
+#define Q35_GRP_ALL(KF, VF) switch (G) { Q35_GRP(8, KF, VF) Q35_GRP(12, KF, VF) Q35_GRP(16, KF, VF) default: return false; }
+    switch (kv) {   // (the formats: kv_kf / kv_vf)
+        case 0: Q35_GRP_ALL(0, 0) break;
+        case 2: Q35_GRP_ALL(2, 2) break;
+        default: return false;   // (a q4_0 V half: kv_ld1 reads FP16 / int8 only)
+    }
+#undef Q35_GRP_ALL
+#undef Q35_GRP
+#undef Q35_GRP1
+    pdl_launch(attn_merge_kernel, dim3((unsigned) n_head, (unsigned) rows), kD, 0, s, part, n_chunks, out);
+    check("attn_decode_rows_grp");
+    return true;
+}
 bool attn_decode_rows(const float* q, const uint16_t* kc, const uint16_t* vc, const int32_t* ids, int ld_ids,
                       const int32_t* steps, int rows, int max_ids, int n_head, int n_head_kv, int head_dim, float scale,
                       float* part, float* out, cudaStream_t s, int hpw, int kv) {
@@ -2734,6 +3003,12 @@ bool attn_decode_rows(const float* q, const uint16_t* kc, const uint16_t* vc, co
     // the rows here must match attn_decode bit for bit, so those shapes stay on the caller's per-row path
     static const int mode = [] { const char* v = getenv("STRATA_Q35_ATTN"); return v ? std::atoi(v) : 0; }();
     const int G = n_head / n_head_kv;
+    // A39: STRATA_Q35_ROWS_GRP=N (default off) - N rows or more with a group of 8 / 12 / 16 heads take the grouped
+    // kernel (attn_decode_rows_grp; not attn_decode's bits, so it also lifts the G % 8 refusal above)
+    static const int grp_min = [] { const char* v = getenv("STRATA_Q35_ROWS_GRP"); return v ? std::atoi(v) : 0; }();
+    if (grp_min > 0 && rows >= grp_min && hpw == 0 &&
+        attn_decode_rows_grp(q, kc, vc, ids, ld_ids, steps, rows, max_ids, n_head, n_head_kv, head_dim, scale, part, out, s, kv))
+        return true;
     if (mode != 1 && G % 8 == 0 && G <= 64) return false;
     const int n_chunks = (max_ids + kChunk - 1) / kChunk;
     // heads a block: more share a K / V row load, fewer give more blocks (a token's single row: 1 = attn_part's grid)
