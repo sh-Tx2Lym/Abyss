@@ -47,6 +47,13 @@ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64
 /// v1.3.130 kernel). The same ids (qsa_topk_parity).
 void qsa_block_topk_variant(const float* scores, const int32_t* steps, int64_t nq, int64_t max_blocks, int64_t cap,
                             const QsaShapes& s, int32_t* ids, void* stream, bool par);
+/// A39 (Tartarus): the top-k of a query with more blocks than the register kernel holds - 1,024 threads, each radix
+/// pass reading the scores coalesced (thread t: blocks t, t + 1,024, ...) into per-warp histograms, the digit found by
+/// 256 threads, the cells emitted by warps over consecutive blocks.  The ref kernel's rule (radix threshold, ties to
+/// the lowest index, cells ascending): the same ids.  STRATA_QSA_TOPK_WIDE=1 routes qsa_block_topk's calls past the
+/// register kernel's reach here (default off: the ref kernel, as before).
+void qsa_block_topk_wide(const float* scores, const int32_t* steps, int64_t nq, int64_t max_blocks, int64_t cap,
+                         const QsaShapes& s, int32_t* ids, void* stream);
 /// The original kernel (keys read from memory on every radix pass), for tests: the same ids.
 void qsa_block_topk_ref(const float* scores, const int32_t* steps, int64_t nq, int64_t max_blocks, int64_t cap,
                         const QsaShapes& s, int32_t* ids, void* stream);
