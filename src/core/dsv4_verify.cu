@@ -29,6 +29,7 @@
 // window ring has kSpecSlack spare rows, a KV slot's rows are written at their position's row and become visible only
 // past it, and a ratio-2 slot parks a pair's first token in the pair's own entry (kV41PendRing).
 #include "glm_fast_state.hpp"
+#include "glm_kv_window.hpp"
 #include "q35_kv_window.hpp"
 #include "strata/core/glm_model.hpp"
 #include "strata/kernels/inkling_fast.hpp"
@@ -3174,6 +3175,15 @@ bool Glm5Model::verify_part_glm(const std::vector<int32_t>& toks, int64_t p0, st
         j[4] = {Ly.idx_proj, nullptr, x0, V->iw + (size_t) c0 * g.idx_heads, nullptr, prescale, gf::kTypeBF16, (int) E,
                 g.idx_heads};
         if (!glm_mvn(j, 5, nc, cs)) { err = "glm verify: dsa projections"; return false; }
+        // (A39 KV window, glm_kv_window.hpp: the columns' rows through the ring and to RAM, each column's selection
+        // remapped into its own rows of the layer's ids / far rows - a group waits for the previous one's attention)
+        float* const lat_whole = state_ + dsa_lat_[(size_t) il];
+        const bool win = kvw::dsa_on(F, Ly);
+        if (win && !kvw::sync(F->kvw, F->L[(size_t) il].kvw, p0 + c0, cs)) {
+            err = "glm verify: the KV window's ring";
+            return false;
+        }
+        uint16_t* const lat_w = kvw::lat_write(F, Ly, lat_whole, p0 + c0);
         for (int t = c0; t < c0 + nc; ++t) {
             gf::DsaPrepArgs d;
             d.qr_raw = V->qr_raw + (size_t) t * g.q_lora;
@@ -3183,7 +3193,7 @@ bool Glm5Model::verify_part_glm(const std::vector<int32_t>& toks, int64_t p0, st
             d.q_lora = g.q_lora;
             d.kv_raw = V->glm_kv + (size_t) t * g.kv_lora;
             d.kv_norm = Ly.kv_a_norm;
-            d.lat = (uint16_t*) (state_ + dsa_lat_[(size_t) il]);
+            d.lat = lat_w;
             d.kv_lora = g.kv_lora;
             d.lat_q8 = lat_q8_;
             d.ik_raw = V->glm_ik + (size_t) t * g.idx_key;
@@ -3201,6 +3211,7 @@ bool Glm5Model::verify_part_glm(const std::vector<int32_t>& toks, int64_t p0, st
             d.eps = g.norm_eps;
             gf::dsa_prep(d, cs);
         }
+        if (win) kvw::after_append(F->kvw, F->L[(size_t) il].kvw, p0 + c0, nc, cs);
         const int IQ = g.idx_heads * g.idx_key;
         const uint8_t* qrq0 = (const uint8_t*) V->qr_q + (size_t) c0 * (g.q_lora / 32) * kQ8;
         const float* qr0 = V->qr + (size_t) c0 * g.q_lora;
@@ -3229,18 +3240,21 @@ bool Glm5Model::verify_part_glm(const std::vector<int32_t>& toks, int64_t p0, st
             const int n_sel = g.idx_kpool * top_pools + (g.idx_select_tail ? g.idx_kpool - 1 : 0);
             n_sels[t] = n_sel;
             gf::dsa_select(sc, pool_done, g.idx_kpool, top_pools, n_sel, (int) p, cells, cs);
+            if (win) kvw::remap(F->kvw, Ly.kvw, cells, (int) V->glm_nsel, nullptr, 0, 1, n_sel, t, cs);
         }
+        const int* const cells0 = win ? Ly.kvw.ids : V->glm_cells;   // (the selections as read: VRAM rows when windowed)
+        const uint16_t* const lat_r = kvw::lat_read(F, Ly, lat_whole);
         // (mla_cols takes 2..8 columns; a group of one: mla())
         const bool batched = mla_cols_on && V->glm_aq_b % kQ8 == 0 &&
                              gf::mla_cols(nc, V->glm_q + (size_t) c0 * g.n_head * g.qk_nope, (size_t) g.n_head * g.qk_nope,
-                                          Ly.k_b, Ly.v_b, (const uint16_t*) (state_ + dsa_lat_[(size_t) il]),
-                                          V->glm_cells + (size_t) c0 * V->glm_nsel, (size_t) V->glm_nsel, n_sels + c0,
+                                          Ly.k_b, Ly.v_b, lat_r,
+                                          cells0 + (size_t) c0 * V->glm_nsel, (size_t) V->glm_nsel, n_sels + c0,
                                           g.n_head, g.qk_nope, g.kv_lora, g.v_head,
                                           (uint8_t*) V->glm_aq + (size_t) c0 * V->glm_aq_b, V->glm_aq_b / kQ8, cs, lat_q8_,
                                           Ly.k_b8, Ly.v_b8);
         for (int t = c0; t < c0 + nc && !batched; ++t)
             gf::mla(V->glm_q + (size_t) t * g.n_head * g.qk_nope, Ly.k_b, Ly.v_b,
-                    (const uint16_t*) (state_ + dsa_lat_[(size_t) il]), V->glm_cells + (size_t) t * V->glm_nsel,
+                    lat_r, cells0 + (size_t) t * V->glm_nsel,
                     n_sels[t], g.n_head, g.qk_nope, g.kv_lora, g.v_head, (uint8_t*) V->glm_aq + (size_t) t * V->glm_aq_b,
                     cs, lat_q8_, Ly.k_b8, Ly.v_b8);
         gf::MvJob o = {Ly.out.q, (uint8_t*) V->glm_aq + (size_t) c0 * V->glm_aq_b, nullptr, V->mixer + (size_t) c0 * E,
@@ -3516,8 +3530,9 @@ bool Glm5Model::glm_window_check(const std::vector<int32_t>& toks, int64_t p0, s
                 const int64_t p = p0 + t;
                 const size_t o = out.size();
                 out.resize(o + lat_b + 2 * kb + ((p + 1) % g.idx_kpool == 0 ? kb : 0));
-                cudaMemcpy(out.data() + o, (const uint8_t*) (state_ + dsa_lat_[(size_t) il]) + (size_t) p * lat_b, lat_b,
-                           cudaMemcpyDeviceToHost);
+                const auto& Lw = F->L[(size_t) il];   // (A39 KV window: every cell in its RAM copy)
+                const uint8_t* lat_all = kvw::dsa_on(F, Lw) ? Lw.kvw.hk : (const uint8_t*) (state_ + dsa_lat_[(size_t) il]);
+                cudaMemcpy(out.data() + o, lat_all + (size_t) p * lat_b, lat_b, cudaMemcpyDefault);
                 cudaMemcpy(out.data() + o + lat_b, state_ + dsa_ik_[(size_t) il] + (size_t) g.idx_key * (p % ik_ring_), kb,
                            cudaMemcpyDeviceToHost);
                 cudaMemcpy(out.data() + o + lat_b + kb, state_ + dsa_ig_[(size_t) il] + (size_t) g.idx_key * (p % ik_ring_), kb,

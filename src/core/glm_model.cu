@@ -5294,6 +5294,23 @@ bool strata::core::Glm5Model::load_pack(const std::string& pack_dir, int64_t max
                                             : (int64_t) g_.kv_lora * max_ctx;
     if (lat_q8_) std::fprintf(stderr, "glm pack: CUDA%d latent cache INT8 (%d bytes a position and layer)\n", dev_,
                               strata::kernels::glmf::lat8_rec_bytes(g_.kv_lora));
+    // A39 KV window (STRATA_KV_WINDOW, glm_kv_window.hpp): a DSA latent's VRAM part is a ring of W cells, the spill rows
+    // a verify window writes past it and the far rows its selections' older cells are read into (kVerifyMax rows of
+    // n_sel_max); every cell in RAM (the fast path's setup, glm_kvw_setup)
+    dsa_kvw_W_ = 0;
+    const bool dsa_arch = !(g_.dsv4() || g_.qwen35() || g_.is_hy4());
+    int64_t lat_floats_win = lat_floats;
+    if (const int64_t W = strata::core::kvw::env_cells(); W > 0) {
+        if (fast_mode_ && dsa_arch && W < max_ctx) {
+            const int64_t rk = lat_q8_ ? strata::kernels::glmf::lat8_rec_bytes(g_.kv_lora) : (int64_t) g_.kv_lora * 2;
+            const int64_t rows = W + kVerifyMax + (int64_t) kVerifyMax * g_.n_sel_max();
+            dsa_kvw_W_ = W;
+            lat_floats_win = (rows * rk + 3) / 4;
+        } else if (dsa_arch && l0_ == 0) {
+            std::fprintf(stderr, "glm pack: STRATA_KV_WINDOW %lld - %s, the latents stay whole in VRAM\n", (long long) W,
+                         fast_mode_ ? "not below the context" : "the reference path");
+        }
+    }
     // (one entry past the trunk: the NextN block's DSA caches, when this half carries it)
     kda_S_.assign((size_t) g_.n_layers + 1, 0);
     kda_conv_.assign((size_t) g_.n_layers + 1, 0);
@@ -5306,7 +5323,7 @@ bool strata::core::Glm5Model::load_pack(const std::string& pack_dir, int64_t max
     ik_ring_ = fast_mode_ ? (int) std::min<int64_t>(max_ctx, 8192 + 64) : (int) max_ctx;
     if (mtp_il_ >= 0) {
         dsa_lat_[(size_t) mtp_il_] = floats;
-        floats += lat_floats;
+        floats += dsa_arch ? lat_floats_win : lat_floats;
         dsa_ik_[(size_t) mtp_il_] = floats;
         floats += (int64_t) g_.idx_key * ik_ring_;
         dsa_ig_[(size_t) mtp_il_] = floats;
@@ -5324,7 +5341,7 @@ bool strata::core::Glm5Model::load_pack(const std::string& pack_dir, int64_t max
             floats += (int64_t) 3 * g_.d_inner() * (g_.d_conv - 1);
         } else {
             dsa_lat_[(size_t) il] = floats;
-            floats += lat_floats;
+            floats += lat_floats_win;
             dsa_ik_[(size_t) il] = floats;
             floats += (int64_t) g_.idx_key * ik_ring_;
             dsa_ig_[(size_t) il] = floats;

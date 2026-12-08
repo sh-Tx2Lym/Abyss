@@ -25,15 +25,19 @@ __device__ __forceinline__ void copy_row(uint8_t* __restrict__ dst, const uint8_
     for (size_t i = (size_t) lane; i < n / 16; i += 32) d[i] = s[i];
 }
 
-__global__ void remap_kernel(const int32_t* __restrict__ ids, int ld, const int32_t* __restrict__ steps, int64_t lo,
-                             int64_t W, int64_t far0, uint8_t* __restrict__ kc, uint8_t* __restrict__ vc,
+__global__ void remap_kernel(const int32_t* __restrict__ ids, int ld, const int32_t* __restrict__ widths, int wstride,
+                             int max_w, int64_t lo, int64_t W, int64_t far0, uint8_t* __restrict__ kc, uint8_t* __restrict__ vc,
                              const uint8_t* __restrict__ hk, const uint8_t* __restrict__ hv, size_t rk, size_t rv,
                              int32_t* __restrict__ out) {
     const int r = blockIdx.y, lane = threadIdx.x & 31;
     const int j = blockIdx.x * kCellsPerBlock + (threadIdx.x >> 5);
-    if (j >= steps[(size_t) r * 4 + 3]) return;
+    if (j >= (widths != nullptr ? widths[(size_t) r * wstride] : max_w)) return;
     const size_t at = (size_t) r * ld + j;
     const int64_t id = ids[at];
+    if (id < 0) {   // (an empty entry - DSA's tail past the position: the kernels skip it)
+        if (lane == 0) out[at] = (int32_t) id;
+        return;
+    }
     if (id > lo) {
         if (lane == 0) out[at] = (int32_t) (id % W);
         return;
@@ -58,15 +62,16 @@ __global__ void after_append_kernel(uint8_t* __restrict__ kc, uint8_t* __restric
 
 }  // namespace
 
-void remap(const int32_t* ids, int ld, const int32_t* steps, int rows, int max_w, int64_t lo, int64_t W, int64_t far0,
-           void* kc, void* vc, const void* hk, const void* hv, size_t rk, size_t rv, int32_t* out, cudaStream_t s) {
+void remap(const int32_t* ids, int ld, const int32_t* widths, int wstride, int rows, int max_w, int64_t lo, int64_t W,
+           int64_t far0, void* kc, void* vc, const void* hk, const void* hv, size_t rk, size_t rv, int32_t* out,
+           cudaStream_t s) {
     if (rows <= 0 || max_w <= 0) return;
     if (rk % 16 != 0 || rv % 16 != 0) {
         std::fprintf(stderr, "kv_window: rows of %zu / %zu bytes (a multiple of 16 is needed)\n", rk, rv);
         std::exit(1);
     }
     const dim3 grid((unsigned) ((max_w + kCellsPerBlock - 1) / kCellsPerBlock), (unsigned) rows);
-    remap_kernel<<<grid, kCellsPerBlock * 32, 0, s>>>(ids, ld, steps, lo, W, far0, (uint8_t*) kc, (uint8_t*) vc,
+    remap_kernel<<<grid, kCellsPerBlock * 32, 0, s>>>(ids, ld, widths, wstride, max_w, lo, W, far0, (uint8_t*) kc, (uint8_t*) vc,
                                                        (const uint8_t*) hk, (const uint8_t*) hv, rk, rv, out);
     check("remap");
 }

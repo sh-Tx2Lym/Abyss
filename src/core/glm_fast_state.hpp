@@ -12,6 +12,7 @@
 #include "glm_memory.hpp"
 #include "glm_expert_helper.hpp"
 #include "glm_layer_graphs.hpp"
+#include "kv_window_cache.hpp"
 
 #include "strata/qtypes.hpp"
 #ifdef _WIN32
@@ -509,13 +510,9 @@ struct Glm5Model::FastState {
         const float *q_norm = nullptr, *k_norm = nullptr, *post_norm = nullptr, *sh_gate_w = nullptr;
         float *gdn_state = nullptr, *gdn_conv = nullptr;            // (S x h_v x S), (C x (d_conv - 1))
         uint16_t *kc = nullptr, *vc = nullptr;                      // the KV cache, FP16 [ctx][attn_head_kv][head_dim]
-        // A39 KV window (q35_kv_window.hpp, STRATA_Q35_KV_WINDOW): the RAM copy (pinned, device-mapped, every cell), the
-        // VRAM ring's own pointers (kc / vc name the prompt's staging while a prompt layer runs on it), the highest cell
-        // the ring was written for (-1: none), whether kc / vc are the staging now
-        uint8_t *kvw_hk = nullptr, *kvw_hv = nullptr;
-        uint16_t *kvw_ring_k = nullptr, *kvw_ring_v = nullptr;
-        int64_t kvw_hi = -1;
-        bool kvw_staged = false;
+        // A39 KV window (kv_window_cache.hpp, STRATA_KV_WINDOW): this layer's windowed cache - qwen4exp's K / V
+        // (q35_kv_window.hpp keeps kc / vc on its cur_k / cur_v) or a DSA layer's latent (glm_kv_window.hpp)
+        kvw::Cache kvw;
         // ---- memt (memt_path.cu): the memory layer's index (-1: none), memt_in's rows (q | k | v | b | w | f | g, BF16
         // [rows][n_embd]), f_down / g_down (BF16 [heads x 256][256]), the decay bias / log scales, the read's norm
         int mt = -1;
@@ -676,12 +673,9 @@ struct Glm5Model::FastState {
     int q4_max_blocks = 0, q4_cap = 0;
     // ... and the prompt path's: kQ4Grp rows' block scores and selections, and the chunk's PLE rows (pinned)
     static constexpr int kQ4Grp = 64;
-    // A39 KV window (q35_kv_window.hpp): W cells a layer in VRAM (0: off), the far rows' start, a cell's K / V bytes,
-    // the prompt's staging (one layer's whole context, in VRAM) and the selection remapped to VRAM rows
-    int64_t kvw_W = 0, kvw_far0 = 0;
-    size_t kvw_rowk = 0, kvw_rowv = 0;
-    uint16_t *kvw_sk = nullptr, *kvw_sv = nullptr;
-    int32_t* kvw_ids = nullptr;
+    // A39 KV window (kv_window_cache.hpp): W cells a layer in VRAM (W 0: off), the far rows, a cell's bytes, the
+    // prompt's staging (one layer's whole context, in VRAM) - every windowed layer's (one attention kind a model)
+    kvw::Shared kvw;
     float* q4_pf_scores = nullptr;
     int32_t* q4_pf_ids = nullptr;
     float* q4_pf_part = nullptr;                                 // ... their attention partials (CUDA)
