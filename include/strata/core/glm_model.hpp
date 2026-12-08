@@ -1153,6 +1153,9 @@ public:
     bool verify_attn(int il, int64_t p0, int tb, int n, cudaStream_t s, std::string& err);
     bool verify_attn_v41(int il, int64_t p0, int tb, int n, cudaStream_t s, std::string& err);   // deepseek41's
     void fast_dump_feat(int il, const float* R);   // STRATA_DS4_DUMP_FEAT (the DSpark probe)
+    // A39 KV window on the DSA latents (dsa_kvw_W_): the rings, RAM copies and prompt staging, in fast_setup before
+    // the expert pool (glm_fast_path.cu)
+    bool glm_kvw_setup(std::string& err);
     // ---- DSpark, DeepSeek V4 Flash's block drafter (src/core/dspark.cu, STRATA_DS4_DSPARK=<its GGUF>)
     void* dsp_ = nullptr;
     bool dspark_load(std::string& err);            // in fast_setup, before the expert pool takes the VRAM left
@@ -1415,6 +1418,9 @@ public:
     // the fast path's latent cache in INT8 records (--kv int8 / STRATA_GLM_KV_INT8=1; glm_fast.hpp lat8_rec_bytes):
     // 544 bytes a position and layer against FP16's 1024
     bool lat_q8_ = false;
+    // A39 KV window (STRATA_KV_WINDOW, glm_kv_window.hpp): W cells of each DSA latent in VRAM (0: off) - dsa_lat_ then
+    // names the ring (+ spill and far rows), every cell is in RAM (FastState::Layer::kvw)
+    int64_t dsa_kvw_W_ = 0;
     float* snap_pool_ = nullptr;
     std::vector<int> dsa_layers() const;                   // this half's DSA layers (NextN block first), slot order
     void snap_pool_copy(bool restore);

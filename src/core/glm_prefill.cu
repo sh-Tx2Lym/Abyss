@@ -17,6 +17,7 @@
 // routing also feeds the expert tiers' LFU counts, so the decode that follows starts from this conversation's
 // experts.  STRATA_GLM_NO_PREFILL=1 keeps the token-at-a-time prompt (A/B).
 #include "glm_fast_state.hpp"
+#include "glm_kv_window.hpp"
 #include "q35_kv_window.hpp"
 #include "glm_pool_pin.hpp"
 #include "strata/kernels/dsv4_fast.hpp"
@@ -5358,7 +5359,16 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                 d.q_lora = g.q_lora;
                 d.kv_raw = B.kv_raw;
                 d.kv_norm = Ly.kv_a_norm;
-                d.lat = (uint16_t*) (state_ + dsa_lat_[(size_t) il]);
+                // (A39 KV window, glm_kv_window.hpp: the layer's chunk on a flat latent - the ring, or the staging with
+                // the cells before it from RAM - then its rows to RAM and the ring)
+                float* const lat_whole = state_ + dsa_lat_[(size_t) il];
+                const bool win = kvw::dsa_on(F, Ly);
+                if (win && t0 == 0 && !kvw::prompt_begin(F->kvw, F->L[(size_t) il].kvw, p0, T, s)) {
+                    err = "glm prefill: the KV window's staging";
+                    return false;
+                }
+                uint16_t* const lat = kvw::lat_read(F, Ly, lat_whole);
+                d.lat = lat;
                 d.lat_q8 = lat_q8_;
                 d.kv_lora = g.kv_lora;
                 d.ik_raw = B.ik_raw;
@@ -5432,17 +5442,21 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                 S->mark("dsa_qabs", s);
 #if defined(STRATA_USE_HIP)
                 if (use_f16q)
-                    gb::mla_attn_f16q((const uint16_t*) B.q_abs, (const uint16_t*) (state_ + dsa_lat_[(size_t) il]), B.cells,
+                    gb::mla_attn_f16q((const uint16_t*) B.q_abs, (const uint16_t*) lat, B.cells,
                                       B.n_sel, g.n_sel_max(), g.n_head, g.kv_lora, 1.0f / std::sqrt((float) g.qk_nope), tn,
                                       B.ctx, s, lat_q8_);
                 else if (use_wmma2)
-                    gb::mla_attn_wmma2(B.q_abs, (const uint16_t*) (state_ + dsa_lat_[(size_t) il]), B.cells,
+                    gb::mla_attn_wmma2(B.q_abs, (const uint16_t*) lat, B.cells,
                                        B.n_sel, g.n_sel_max(), g.n_head, g.kv_lora, 1.0f / std::sqrt((float) g.qk_nope), tn,
                                        B.ctx, s, lat_q8_);
                 else
 #endif
-                gb::mla_attn(B.q_abs, (const uint16_t*) (state_ + dsa_lat_[(size_t) il]), B.cells, B.n_sel, g.n_sel_max(), g.n_head,
+                gb::mla_attn(B.q_abs, (const uint16_t*) lat, B.cells, B.n_sel, g.n_sel_max(), g.n_head,
                              g.kv_lora, 1.0f / std::sqrt((float) g.qk_nope), tn, B.ctx, s, lat_q8_);
+                if (win && t0 + tn == T && !kvw::prompt_end(F->kvw, F->L[(size_t) il].kvw, p0, T, s)) {
+                    err = "glm prefill: the KV window's copy back";
+                    return false;
+                }
                 S->mark("dsa_attn", s);
                 // out[t][h] = wv_b[h] (v_head x kv_lora) . ctx[t][h]
 #if defined(STRATA_USE_HIP)
@@ -7611,7 +7625,13 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             gb::DsaPrepArgs d;
             d.kv_raw = kv;
             d.kv_norm = Ly.kv_a_norm;
-            d.lat = (uint16_t*) (state_ + dsa_lat_[(size_t) mtp_il_]);
+            // (A39 KV window, glm_kv_window.hpp: the rows are only written - on a flat latent, then to RAM and the ring)
+            const bool win = kvw::dsa_on(F, Ly);
+            if (win && !kvw::prompt_begin(F->kvw, F->L[(size_t) mtp_il_].kvw, p0, Tv, s, false)) {
+                err = "glm prefill: the KV window's staging (draft block)";
+                return false;
+            }
+            d.lat = kvw::lat_read(F, Ly, state_ + dsa_lat_[(size_t) mtp_il_]);
             d.lat_q8 = lat_q8_;
             d.kv_lora = g.kv_lora;
             d.ik_raw = ik;
@@ -7640,6 +7660,10 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                     gb::dsa_pool(state_ + dsa_ik_[(size_t) mtp_il_], state_ + dsa_ig_[(size_t) mtp_il_], Ly.ape,
                                  state_ + dsa_pool_[(size_t) mtp_il_], g.idx_key, kp, pool_lo, pool_hi - pool_lo + 1, s,
                                  ik_ring_);
+            }
+            if (win && !kvw::prompt_end(F->kvw, F->L[(size_t) mtp_il_].kvw, p0, Tv, s)) {
+                err = "glm prefill: the KV window's copy back (draft block)";
+                return false;
             }
             S->mark("mtp_cache", s);
         }

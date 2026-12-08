@@ -11,6 +11,7 @@
 #include <cstring>
 #include <vector>
 #include "glm_fast_state.hpp"
+#include "glm_kv_window.hpp"
 #include "q35_kv_window.hpp"
 #include "strata/core/glm_model.hpp"
 #include "strata/core/knobs.hpp"
@@ -276,7 +277,7 @@ bool Glm5Model::qwen35_alloc(std::string& err) {
     const size_t state_b = al(S * HV * S * 4), conv_b = al(C * (size_t) (g.d_conv - 1) * 4), cache_b = al(ctx * row_k) + al(ctx * row_v);
     int n_rec = 0, n_attn = 0;
     for (int il = l0_; il < lt_; ++il) (F->L[(size_t) il].recr ? n_rec : n_attn) += 1;   // (lt_: the NextN block too)
-    // A39 KV window (q35_kv_window.hpp, STRATA_Q35_KV_WINDOW): qwen4exp's trunk attention layers (not the NextN
+    // A39 KV window (q35_kv_window.hpp, STRATA_KV_WINDOW): qwen4exp's trunk attention layers (not the NextN
     // block's) keep W cells in VRAM - the ring, the spill rows a verify window can write past it, the far rows a
     // selection's older cells are read into - and every cell in RAM; one layer's whole context is the prompt's staging
     const int64_t kvw_req = g.q4x && !g.laguna && !g.ds32 && row_v != 0 ? kvw::env_cells() : 0;
@@ -288,7 +289,7 @@ bool Glm5Model::qwen35_alloc(std::string& err) {
     if (kvw_W > 0)
         for (int il = l0_; il < l1_; ++il) n_win += !F->L[(size_t) il].recr;
     if (kvw_req > 0 && kvw_W == 0 && l0_ == 0)
-        std::fprintf(stderr, "qwen35moe: STRATA_Q35_KV_WINDOW %lld - %s, the KV stays whole in VRAM\n",
+        std::fprintf(stderr, "qwen35moe: STRATA_KV_WINDOW %lld - %s, the KV stays whole in VRAM\n",
                      (long long) kvw_req, g.q4x ? "not below the context" : "qwen4exp's layers only");
     // laguna: head_dim 128, its own attention scratch (key splits of 256 a token, up to kLagSplits), a window layer's
     // cache a ring (Glm5Geometry::lag_rows), the RoPE tables and the gate's logits
@@ -383,46 +384,31 @@ bool Glm5Model::qwen35_alloc(std::string& err) {
             Ly.kc = (uint16_t*) eptr[ei++];
             Ly.vc = row_v != 0 ? (uint16_t*) eptr[ei++] : nullptr;
         } else if (n_win > 0 && il < l1_) {
-            Ly.kc = Ly.kvw_ring_k = (uint16_t*) take(kvw_rows * row_k);
-            Ly.vc = Ly.kvw_ring_v = (uint16_t*) take(kvw_rows * row_v);
-            Ly.kvw_hi = -1;
-            Ly.kvw_staged = false;
+            Ly.kvw.ring_k = take(kvw_rows * row_k);
+            Ly.kvw.ring_v = take(kvw_rows * row_v);
+            Ly.kc = (uint16_t*) Ly.kvw.ring_k;
+            Ly.vc = (uint16_t*) Ly.kvw.ring_v;
         } else {
             Ly.kc = (uint16_t*) take(ctx * row_k);
             Ly.vc = row_v != 0 ? (uint16_t*) take(ctx * row_v) : nullptr;
         }
     }
-    F->kvw_W = 0;
+    F->kvw.W = 0;
     if (n_win > 0) {
-        F->kvw_sk = (uint16_t*) take(ctx * row_k);
-        F->kvw_sv = (uint16_t*) take(ctx * row_v);
-        F->kvw_rowk = row_k;
-        F->kvw_rowv = row_v;
-        F->kvw_far0 = kvw_W + kVerifyMax;
-        bool ok = cudaMalloc((void**) &F->kvw_ids, (size_t) kVerifyMax * kvw_cap * 4) == cudaSuccess;
+        kvw::shared_init(F->kvw, kvw_W, kVerifyMax, (int) kvw_cap, row_k, row_v);
+        F->kvw.sk = take(ctx * row_k);
+        F->kvw.sv = take(ctx * row_v);
         // the RAM copies: pinned and device-mapped (the far rows are read from them by the remap kernel)
         double ram_gb = 0;
-        for (int il = l0_; il < l1_ && ok; ++il) {
+        for (int il = l0_; il < l1_; ++il) {
             auto& Ly = F->L[(size_t) il];
             if (Ly.recr) continue;
-            void* hk = nullptr;
-            void* hv = nullptr;
-            ok = cudaHostAlloc(&hk, ctx * row_k, cudaHostAllocMapped | cudaHostAllocPortable) == cudaSuccess &&
-                 cudaHostAlloc(&hv, ctx * row_v, cudaHostAllocMapped | cudaHostAllocPortable) == cudaSuccess;
-            void* dk = nullptr;
-            void* dv = nullptr;
-            ok = ok && cudaHostGetDevicePointer(&dk, hk, 0) == cudaSuccess &&
-                 cudaHostGetDevicePointer(&dv, hv, 0) == cudaSuccess;
-            Ly.kvw_hk = (uint8_t*) dk;
-            Ly.kvw_hv = (uint8_t*) dv;
+            if (!kvw::alloc_ram(F->kvw, Ly.kvw, (int64_t) ctx, err)) {
+                err = "qwen35moe: " + err;
+                return false;
+            }
             ram_gb += (double) (ctx * (row_k + row_v)) / 1073741824.0;
         }
-        if (!ok) {
-            cudaGetLastError();
-            err = "qwen35moe: the KV window's RAM copies (STRATA_Q35_KV_WINDOW) did not allocate";
-            return false;
-        }
-        F->kvw_W = kvw_W;
         if (l0_ == 0)
             std::fprintf(stderr,
                          "qwen35moe: KV window %lld cells a layer in VRAM (%d layers, %.2f GB with the far rows) + the "
@@ -1224,8 +1210,8 @@ void Glm5Model::q35_slot_runs(int64_t n, std::vector<std::pair<void*, size_t>>& 
             continue;
         }
         if (Ly.vc == nullptr) continue;
-        out.push_back({kvw::on(F, Ly) ? (void*) Ly.kvw_hk : (void*) Ly.kc, N * rk});   // (A39 KV window: its RAM copy)
-        out.push_back({kvw::on(F, Ly) ? (void*) Ly.kvw_hv : (void*) Ly.vc, N * rv});
+        out.push_back({kvw::on(F, Ly) ? (void*) Ly.kvw.hk : (void*) Ly.kc, N * rk});   // (A39 KV window: its RAM copy)
+        out.push_back({kvw::on(F, Ly) ? (void*) Ly.kvw.hv : (void*) Ly.vc, N * rv});
         if ((g.q4x || F->q27) && Ly.q4_pooled != nullptr && Ly.q4_dead != nullptr) {   // (Qwen3.8-27B QSA's too)
             const strata::kernels::QsaShapes sh = strata::kernels::qsa_real_shapes();
             const size_t ID = (size_t) sh.idx_dim;
@@ -1730,6 +1716,10 @@ bool Glm5Model::glm_mtp_rows(int64_t p0, int n, const float* h_rows, size_t h_st
     j[2] = Ly.idx_gate8 != nullptr ? gf::MvJob{Ly.idx_gate8, F->q35_mt_xq, F->q35_mt_x, glm_mt_ig_, nullptr, 1.0f, 8, E, g.idx_key}
                                    : gf::MvJob{Ly.idx_gate, nullptr, F->q35_mt_x, glm_mt_ig_, nullptr, 1.0f, gf::kTypeBF16, E, g.idx_key};
     if (!gf::mvn_mv(j, 3, n, s)) { err = "glm mtp: the cache rows' projections"; return false; }
+    // (A39 KV window, glm_kv_window.hpp: the n <= kVerifyMax rows through the ring, then to RAM)
+    const bool win = kvw::dsa_on(F, Ly);
+    if (win && !kvw::sync(F->kvw, F->L[(size_t) il].kvw, p0, s)) { err = "glm mtp: the KV window's ring"; return false; }
+    uint16_t* const lat_w = kvw::lat_write(F, Ly, state_ + dsa_lat_[(size_t) il], p0);
     for (int t = 0; t < n; ++t) {
         gf::DsaPrepArgs d;
         d.qr_raw = F->qr_raw;   // (the q side of the kernel runs on the token path's scratch: nothing reads it)
@@ -1739,7 +1729,7 @@ bool Glm5Model::glm_mtp_rows(int64_t p0, int n, const float* h_rows, size_t h_st
         d.q_lora = g.q_lora;
         d.kv_raw = glm_mt_kv_ + (size_t) t * g.kv_lora;
         d.kv_norm = Ly.kv_a_norm;
-        d.lat = (uint16_t*) (state_ + dsa_lat_[(size_t) il]);
+        d.lat = lat_w;
         d.kv_lora = g.kv_lora;
         d.lat_q8 = lat_q8_;
         d.ik_raw = glm_mt_ik_ + (size_t) t * g.idx_key;
@@ -1757,6 +1747,7 @@ bool Glm5Model::glm_mtp_rows(int64_t p0, int n, const float* h_rows, size_t h_st
         d.eps = g.norm_eps;
         gf::dsa_prep(d, s);
     }
+    if (win) kvw::after_append(F->kvw, F->L[(size_t) il].kvw, p0, n, s);
     q35_row_done_ = std::max(q35_row_done_, p0 + n - 1);
     return true;
 }

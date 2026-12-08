@@ -16,6 +16,7 @@
 // slot while it is overwritten: the device is parked in that layer's wait kernel, the layer's
 // resident experts are excluded, and every other layer's slots are untouched.
 #include "glm_fast_state.hpp"
+#include "glm_kv_window.hpp"
 #include "shard_io.hpp"
 #include "glm_pool_pin.hpp"
 #include "strata/core/knobs.hpp"
@@ -1434,6 +1435,7 @@ bool Glm5Model::fast_setup(std::string& err) {
             setenv("STRATA_GLM_PREFILL_MB", mb.c_str(), 1);
 #endif
         }
+        if (!glm_kvw_setup(err)) return false;   // (A39 KV window on the DSA latents: its staging and RAM copies)
         if (!(own_pf ? prefill_setup_own(err) : prefill_setup(err))) return false;
         // DSpark (STRATA_DS4_DSPARK): the drafter's weights and expert cache before the pool takes what is left
         if (!dspark_load(err)) return false;
@@ -7788,6 +7790,47 @@ static void fast_dump(cudaStream_t s, const std::string& name, const float* dev,
     }
 }
 
+// ---- A39 KV window on the DSA latents (glm_kv_window.hpp, STRATA_KV_WINDOW): load_pack carved each DSA layer's
+// latent as the ring (+ spill and far rows, dsa_lat_); here the RAM copies (every cell, pinned and device-mapped) and
+// one layer's whole context in VRAM as the prompt's staging
+bool Glm5Model::glm_kvw_setup(std::string& err) {
+    FastState* F = fast_;
+    // (no DSA window: F->kvw left as it is - qwen35_alloc set it already for qwen4exp's layers)
+    if (dsa_kvw_W_ <= 0) return true;
+    const Glm5Geometry& g = g_;
+    const size_t rk = lat_q8_ ? (size_t) gf::lat8_rec_bytes(g.kv_lora) : (size_t) g.kv_lora * 2;
+    if (rk % 16 != 0) {
+        std::fprintf(stderr, "glm fast: CUDA%d STRATA_KV_WINDOW - latent rows of %zu bytes, the latents stay whole\n",
+                     dev_, rk);
+        return true;
+    }
+    std::vector<int> layers = dsa_layers();   // (this half's, the NextN block first)
+    kvw::Shared S;
+    kvw::shared_init(S, dsa_kvw_W_, kVerifyMax, g.n_sel_max(), rk, 0);
+    if (cudaMalloc((void**) &S.sk, (size_t) max_ctx_ * rk) != cudaSuccess) {
+        cudaGetLastError();
+        err = "glm fast: the KV window's prompt staging (STRATA_KV_WINDOW) did not allocate";
+        return false;
+    }
+    for (int il : layers) {
+        auto& Ly = F->L[(size_t) il];
+        Ly.kvw.ring_k = (uint8_t*) (state_ + dsa_lat_[(size_t) il]);
+        Ly.kvw.ring_v = nullptr;
+        if (!kvw::alloc_ram(S, Ly.kvw, max_ctx_, err)) {
+            err = "glm fast: " + err;
+            return false;
+        }
+    }
+    F->kvw = S;
+    std::fprintf(stderr,
+                 "glm fast: CUDA%d KV window %lld cells of each DSA latent in VRAM (%zu layers, %.2f GB with the far "
+                 "rows) + the prompt's staging %.2f GB, every cell in RAM (%.2f GiB pinned)\n",
+                 dev_, (long long) S.W, layers.size(), (double) layers.size() * (double) (S.rows() * rk) / 1e9,
+                 (double) max_ctx_ * (double) rk / 1e9,
+                 (double) layers.size() * (double) max_ctx_ * (double) rk / 1073741824.0);
+    return true;
+}
+
 // ---------------------------------------------------------------- the forward
 // ---- one DSA (MLA + indexer) mixer: F->x / F->xq -> F->mixer at position p (the trunk's DSA layers and the NextN block)
 bool Glm5Model::fast_dsa(int il, int64_t p, std::string& err) {
@@ -7817,7 +7860,11 @@ bool Glm5Model::fast_dsa(int il, int64_t p, std::string& err) {
     d.q_lora = g.q_lora;
     d.kv_raw = F->kv_raw;
     d.kv_norm = Ly.kv_a_norm;
-    d.lat = (uint16_t*) (state_ + dsa_lat_[(size_t) il]);
+    // (A39 KV window, glm_kv_window.hpp: the row through the ring and to RAM; the selection remapped below)
+    float* const lat_whole = state_ + dsa_lat_[(size_t) il];
+    const bool win = kvw::dsa_on(F, Ly);
+    if (win && !kvw::sync(F->kvw, F->L[(size_t) il].kvw, p, s)) { err = "glm fast: the KV window's ring"; return false; }
+    d.lat = kvw::lat_write(F, Ly, lat_whole, p);
     d.kv_lora = g.kv_lora;
     d.lat_q8 = lat_q8_;
     d.ik_raw = F->ik_raw;
@@ -7834,6 +7881,7 @@ bool Glm5Model::fast_dsa(int il, int64_t p, std::string& err) {
     d.p = (int) p;
     d.eps = g.norm_eps;
     gf::dsa_prep(d, s);
+    if (win) kvw::after_append(F->kvw, F->L[(size_t) il].kvw, p, 1, s);
     if (F->prof_on) F->mark("dsa_prep");
     gf::MvJob j2[2];
     j2[0] = {Ly.q_b.q, F->qr_q, F->qr, F->q, nullptr, 1.0f, Ly.q_b.type, g.q_lora, g.n_head * g.qk_nope};
@@ -7858,8 +7906,9 @@ bool Glm5Model::fast_dsa(int il, int64_t p, std::string& err) {
     const int top_pools = std::min(g.top_pools_max(), pool_done);
     const int n_sel = g.idx_kpool * top_pools + (g.idx_select_tail ? g.idx_kpool - 1 : 0);
     gf::dsa_select(F->score, pool_done, g.idx_kpool, top_pools, n_sel, (int) p, F->cells, s);
+    const int* cells = win ? kvw::remap(F->kvw, Ly.kvw, F->cells, n_sel, nullptr, 0, 1, n_sel, 0, s) : F->cells;
     if (F->prof_on) F->mark("dsa_score_select");
-    gf::mla(F->q, Ly.k_b, Ly.v_b, (const uint16_t*) (state_ + dsa_lat_[(size_t) il]), F->cells, n_sel, g.n_head, g.qk_nope,
+    gf::mla(F->q, Ly.k_b, Ly.v_b, kvw::lat_read(F, Ly, lat_whole), cells, n_sel, g.n_head, g.qk_nope,
             g.kv_lora, g.v_head, F->attn_q, s, lat_q8_, Ly.k_b8, Ly.v_b8);
     if (F->prof_on) F->mark("mla");
     gf::MvJob o = {Ly.out.q, F->attn_q, nullptr, F->mixer, nullptr, 1.0f, Ly.out.type,
@@ -9550,6 +9599,17 @@ std::vector<std::pair<int64_t, int64_t>> slot_dsa_runs(const Glm5Geometry& g, bo
         if (!g.is_recr(il)) dsa((size_t) il);
     return r;
 }
+
+// where a run of slot_dsa_runs lives: state_ + its offset, or a windowed latent's RAM copy (A39 KV window: every cell
+// there, glm_kv_window.hpp) - copied with cudaMemcpyDefault either way
+float* slot_run_ptr(const Glm5Model::FastState* F, float* state, const std::vector<int64_t>& lat,
+                    const std::vector<int>& dsa, int64_t off) {
+    if (F != nullptr && F->kvw.W > 0)
+        for (int il : dsa)
+            if (lat[(size_t) il] == off && strata::core::kvw::dsa_on(F, F->L[(size_t) il]))
+                return (float*) F->L[(size_t) il].kvw.hk;
+    return state + off;
+}
 }  // namespace
 
 uint64_t Glm5Model::slot_save(const std::string& path, std::string& err, std::string* mem) {
@@ -9609,14 +9669,16 @@ uint64_t Glm5Model::slot_save(const std::string& path, std::string& err, std::st
         if (n_rec > 0) src.push_back({m->snap_, (int64_t) n_rec * run});
         const int64_t pool_rows = (int64_t) m->dsa_layers().size() * 2 * (g.idx_kpool - 1) * g.idx_key;
         if (pool_rows > 0) src.push_back({m->snap_pool_, pool_rows});
-        for (const auto& r : runs) src.push_back({m->state_ + r.first, r.second});
+        const std::vector<int> dsa = m->dsa_layers();
+        for (const auto& r : runs)
+            src.push_back({slot_run_ptr(m->fast_, m->state_, m->dsa_lat_, dsa, r.first), r.second});
         for (const auto& s : src) {
             constexpr int64_t kChunk = (int64_t) 16 << 20;   // floats
             for (int64_t at = 0; at < s.second; at += kChunk) {
                 const int64_t c = std::min(kChunk, s.second - at);
                 buf.resize((size_t) c);
                 tq = std::chrono::steady_clock::now();
-                if (cudaMemcpy(buf.data(), s.first + at, (size_t) c * sizeof(float), cudaMemcpyDeviceToHost) !=
+                if (cudaMemcpy(buf.data(), s.first + at, (size_t) c * sizeof(float), cudaMemcpyDefault) !=
                     cudaSuccess) {
                     cudaGetLastError();
                     cudaSetDevice(dev_);
@@ -9713,20 +9775,33 @@ bool Glm5Model::slot_load(const std::string& path, int64_t n_pos, std::string& e
             }
             dst.push_back({m->snap_pool_, pool_rows});
         }
-        for (const auto& r : runs) dst.push_back({m->state_ + r.first, r.second});
+        const std::vector<int> dsa = m->dsa_layers();
+        for (const auto& r : runs) dst.push_back({slot_run_ptr(m->fast_, m->state_, m->dsa_lat_, dsa, r.first), r.second});
         for (const auto& d : dst) {
             constexpr int64_t kChunk = (int64_t) 16 << 20;
             for (int64_t at = 0; at < d.second; at += kChunk) {
                 const int64_t c = std::min(kChunk, d.second - at);
                 buf.resize((size_t) c);
                 if (!get(buf.data(), (size_t) c * sizeof(float)) ||
-                    cudaMemcpy(d.first + at, buf.data(), (size_t) c * sizeof(float), cudaMemcpyHostToDevice) !=
+                    cudaMemcpy(d.first + at, buf.data(), (size_t) c * sizeof(float), cudaMemcpyDefault) !=
                         cudaSuccess) {
                     cudaGetLastError();
                     cudaSetDevice(dev_);
                     err = "the slot did not read back";
                     return false;
                 }
+            }
+        }
+        // (A39 KV window: the windowed latents' rings from the RAM copies the slot filled)
+        for (int il : dsa) {
+            FastState* Fm = m->fast_;
+            if (!kvw::dsa_on(Fm, Fm->L[(size_t) il])) continue;
+            if (!kvw::after_load(Fm->kvw, Fm->L[(size_t) il].kvw, n, Fm->cs) ||
+                cudaStreamSynchronize(Fm->cs) != cudaSuccess) {
+                cudaGetLastError();
+                cudaSetDevice(dev_);
+                err = "the KV window's ring did not refill";
+                return false;
             }
         }
         m->snap_pos_ = n;
