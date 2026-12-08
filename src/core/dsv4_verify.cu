@@ -2503,16 +2503,20 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
                 // then each column's cells read in place) or all below (every cell); a window across the bound: a column
                 // at a time
                 bool cols_done = false;
+                if (prof) F->mark("q4w_a_prep");   // (A39 PROF: the attention's phases - prep, scores, topk, remap, attn)
                 if (rows_attn && Ly.q4_pooled != nullptr && F->q4_pf_part != nullptr && T <= FastState::kQ4Grp) {
                     const bool sel_all = k::qsa_selection_width(p0 + 1, sh) < p0 + 1;
                     const bool dense_all = k::qsa_selection_width(p0 + T, sh) == p0 + T;
                     if (sel_all) {
                         k::qsa_block_scores(Ly.q4_pooled, Ly.q4_dead, V->q4_iq, V->q4_steps, T, F->q4_max_blocks, sh,
                                             F->q4_pf_scores, (void*) s);
+                        if (prof) F->mark("q4w_a_scores");
                         k::qsa_block_topk(F->q4_pf_scores, V->q4_steps, T, F->q4_max_blocks, F->q4_cap, sh, F->q4_pf_ids,
                                           (void*) s);
+                        if (prof) F->mark("q4w_a_topk");
                         const int32_t* ids =
                             win ? kvw::remap(F, Ly, F->q4_pf_ids, F->q4_cap, V->q4_steps, T, s) : F->q4_pf_ids;
+                        if (prof && win) F->mark("q4w_a_remap");
                         cols_done = q35::attn_decode_rows(V->q35_q, Ly.kc, Ly.vc, ids, F->q4_cap, V->q4_steps, T,
                                                           F->q4_cap, g.n_head, g.attn_head_kv, D, scale, F->q4_pf_part,
                                                           V->q35_ao, s, 0, q35_kv_);
@@ -2531,15 +2535,20 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
                         const int32_t* st = V->q4_steps + (size_t) t * 4;
                         k::qsa_block_scores(Ly.q4_pooled, Ly.q4_dead, V->q4_iq + (size_t) t * IH * ID, st, 1, F->q4_max_blocks, sh,
                                             F->q4_scores, (void*) s);
+                        if (prof) F->mark("q4w_a_scores");
                         k::qsa_block_topk(F->q4_scores, st, 1, F->q4_max_blocks, F->q4_cap, sh, F->q4_ids, (void*) s);
-                        q35::gather_rows(Ly.kc, Ly.vc, win ? kvw::remap(F, Ly, F->q4_ids, F->q4_cap, st, 1, s) : F->q4_ids,
-                                         w, KV, F->q4_ks, F->q4_vs, s, q35_kv_);
+                        if (prof) F->mark("q4w_a_topk");
+                        const int32_t* ids = win ? kvw::remap(F, Ly, F->q4_ids, F->q4_cap, st, 1, s) : F->q4_ids;
+                        if (prof && win) F->mark("q4w_a_remap");
+                        q35::gather_rows(Ly.kc, Ly.vc, ids, w, KV, F->q4_ks, F->q4_vs, s, q35_kv_);
                         q35::attn_decode(q, F->q4_ks, F->q4_vs, g.n_head, g.attn_head_kv, D, w, scale, F->q35_part, ao, s);
+                        if (prof) F->mark("q4w_a_attn");
                     } else {
                         q35::attn_decode(q, Ly.kc, Ly.vc, g.n_head, g.attn_head_kv, D, (int) (p + 1), scale, F->q35_part, ao, s,
                                          q35_kv_);
                     }
                 }
+                if (prof) F->mark("q4w_a_attn");   // (q4w_attn after it: the gate and attn_output)
                 q35::attn_gate_rows(V->q35_ao, V->q35_qf, T, g.n_head, D, s, q35_kv_);
                 gf::quantize_q8_1(V->q35_ao, V->q35_aoq, T * HD, s);
                 gf::MvJob o = {Ly.out.q, V->q35_aoq, V->q35_ao, V->mixer, nullptr, 1.0f, Ly.out.type, HD, E};
