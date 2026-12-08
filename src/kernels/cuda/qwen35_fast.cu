@@ -675,7 +675,7 @@ __device__ __forceinline__ float ilp_fold(float (&p)[P]) {
         for (int i = 0; i < w; ++i) p[i] += p[i + w];
     return p[0];
 }
-template <int S, int P>
+template <int S, int P, int SB = 0>
 __global__ void __launch_bounds__(S) gdn_scan_ilp_kernel(float* __restrict__ state, const float* __restrict__ h, int T,
                                                          int C, const float* __restrict__ gate,
                                                          const float* __restrict__ beta, int h_k, int h_v,
@@ -718,6 +718,7 @@ __global__ void __launch_bounds__(S) gdn_scan_ilp_kernel(float* __restrict__ sta
         for (int i = 0; i < S; ++i) {
             st[i] *= dec;
             pk[i % P] += st[i] * kk[i];
+            if (SB > 0 && i % SB == SB - 1) __builtin_amdgcn_sched_barrier(0);
         }
         const float d = (v - ilp_fold<P>(pk)) * b;
         float pq[P];
@@ -727,6 +728,7 @@ __global__ void __launch_bounds__(S) gdn_scan_ilp_kernel(float* __restrict__ sta
         for (int i = 0; i < S; ++i) {
             st[i] += kk[i] * d;
             pq[i % P] += st[i] * qq[i];
+            if (SB > 0 && i % SB == SB - 1) __builtin_amdgcn_sched_barrier(0);
         }
         o[((size_t) t * h_v + hv) * S + j] = ilp_fold<P>(pq);
     }
@@ -2864,7 +2866,20 @@ void gdn_scan(float* state, const float* h, int T, int C, const float* gate, con
         if (n == 4 || n == 8) std::fprintf(stderr, "qwen35 gdn_scan (A39): the prompt recurrence's dots in %d partial sums (STRATA_HIP_GDN_ILP)\n", n);
         return n;
     }();
-    if (ilp == 4) gdn_scan_ilp_kernel<128, 4><<<h_v, 128, 0, s>>>(state, h, T, C, gate, beta, h_k, h_v, o);
+    // STRATA_HIP_GDN_SB=8|16|32: a scheduling barrier every SB products (the original arithmetic with ILP unset: the same
+    // bits) - the original kernel spills its state to scratch on gfx1201 (256 VGPRs + ~1.1 KB a lane: the LDS k / q rows
+    // hoisted into registers)
+    static const int sb = [] {
+        const char* v = std::getenv("STRATA_HIP_GDN_SB");
+        const int n = v != nullptr ? std::atoi(v) : 0;
+        if (n == 8 || n == 16 || n == 32) std::fprintf(stderr, "qwen35 gdn_scan (A39): a scheduling barrier every %d products (STRATA_HIP_GDN_SB)\n", n);
+        return n;
+    }();
+    if (sb == 8 && ilp == 0) gdn_scan_ilp_kernel<128, 1, 8><<<h_v, 128, 0, s>>>(state, h, T, C, gate, beta, h_k, h_v, o);
+    else if (sb == 16 && ilp == 0) gdn_scan_ilp_kernel<128, 1, 16><<<h_v, 128, 0, s>>>(state, h, T, C, gate, beta, h_k, h_v, o);
+    else if (sb == 32 && ilp == 0) gdn_scan_ilp_kernel<128, 1, 32><<<h_v, 128, 0, s>>>(state, h, T, C, gate, beta, h_k, h_v, o);
+    else if (sb == 16 && ilp == 4) gdn_scan_ilp_kernel<128, 4, 16><<<h_v, 128, 0, s>>>(state, h, T, C, gate, beta, h_k, h_v, o);
+    else if (ilp == 4) gdn_scan_ilp_kernel<128, 4><<<h_v, 128, 0, s>>>(state, h, T, C, gate, beta, h_k, h_v, o);
     else if (ilp == 8) gdn_scan_ilp_kernel<128, 8><<<h_v, 128, 0, s>>>(state, h, T, C, gate, beta, h_k, h_v, o);
     else gdn_scan_kernel<128><<<h_v, 128, 0, s>>>(state, h, T, C, gate, beta, h_k, h_v, o);
     check("gdn_scan");
