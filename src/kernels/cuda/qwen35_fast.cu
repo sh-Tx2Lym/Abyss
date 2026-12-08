@@ -739,7 +739,7 @@ __global__ void __launch_bounds__(S) gdn_scan_ilp_kernel(float* __restrict__ sta
 // here - gdn_prep_gates_kernel's arithmetic, each block its own copy, nothing written back), the recurrence, then the
 // output norm with the sigmoid gate (gdn.cu's gdn_out_norm_kernel<false>: one warp's sums in its order) and the q8_1
 // of y (quantize_q8_1's) - one launch for four or five, the same bits.  A block a v head, S = 128 threads
-template <int S>
+template <int S, int SB = 0>
 __global__ void __launch_bounds__(S) gdn_core_kernel(float* __restrict__ state, const float* __restrict__ h, int T, int C,
                                                      const float* __restrict__ gate, const float* __restrict__ beta,
                                                      int h_k, int h_v, bool prep, float eps, float qscale,
@@ -791,6 +791,7 @@ __global__ void __launch_bounds__(S) gdn_core_kernel(float* __restrict__ state, 
         for (int i = 0; i < S; ++i) {
             st[i] *= dec;
             sk += st[i] * ks[i];
+            if (SB > 0 && i % SB == SB - 1) __builtin_amdgcn_sched_barrier(0);   // A39 (STRATA_HIP_GDN_CORE_SB)
         }
         const float d = (v - sk) * b;
         float dot = 0.0f;
@@ -798,6 +799,7 @@ __global__ void __launch_bounds__(S) gdn_core_kernel(float* __restrict__ state, 
         for (int i = 0; i < S; ++i) {
             st[i] += ks[i] * d;
             dot += st[i] * qs[i];
+            if (SB > 0 && i % SB == SB - 1) __builtin_amdgcn_sched_barrier(0);
         }
         // the output norm of this (row, head): warp 0's lanes sum o[l], o[l + 32], .. in double, then shfl_down
         os[j] = dot;
@@ -2892,7 +2894,19 @@ void gdn_core(float* state, const float* h, int T, int C, const float* gate, con
         std::fprintf(stderr, "qwen35 gdn_core: S %d, heads %d / %d\n", S, h_k, h_v);
         return;
     }
-    pdl_launch(gdn_core_kernel<128>, h_v, 128, 0, s, state, h, T, C, gate, beta, h_k, h_v, prep, eps, 1.0f / std::sqrt((float) S),
+    // A39: STRATA_HIP_GDN_CORE_SB=16 - a scheduling barrier every 16 products (the same arithmetic: the same bits); on
+    // gfx1201 the original spills its state (VGPR 256 + 1,124 B scratch a lane)
+    static const bool core_sb = [] {
+        const char* v = std::getenv("STRATA_HIP_GDN_CORE_SB");
+        const bool on = v != nullptr && std::atoi(v) == 16;
+        if (on) std::fprintf(stderr, "qwen35 gdn_core (A39): a scheduling barrier every 16 products (STRATA_HIP_GDN_CORE_SB)\n");
+        return on;
+    }();
+    if (core_sb)
+        pdl_launch(gdn_core_kernel<128, 16>, h_v, 128, 0, s, state, h, T, C, gate, beta, h_k, h_v, prep, eps,
+                   1.0f / std::sqrt((float) S), dt_bias, ssm_a, z, ssm_norm, out_eps, y, (Q81*) yq);
+    else
+        pdl_launch(gdn_core_kernel<128>, h_v, 128, 0, s, state, h, T, C, gate, beta, h_k, h_v, prep, eps, 1.0f / std::sqrt((float) S),
                                              dt_bias, ssm_a, z, ssm_norm, out_eps, y, (Q81*) yq);
     check("gdn_core");
 }
