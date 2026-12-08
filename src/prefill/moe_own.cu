@@ -621,6 +621,14 @@ template<int TY> struct HLay {
     static constexpr int GW = Dec<TY>::GW > 0 ? Dec<TY>::GW : 4;
 };
 
+// A39: the types whose half chunk runs steps outside and token groups inside (gfx1201, moe_own_test --bench 2048 x 512,
+// 128 experts x 64 rows, own time old -> new: q4_0 -22 %, q4_1 -22 %, q8_0 -17 %, q2_K -63 %, q4_K / q6_K -46 %, q5_K,
+// iq2_xs -60 %, iq2_s -61 %, iq4_xs -6 %, iq1_m -65 %); the rest kept the token groups outside (q5_0 +8 %, q3_K +4 %,
+// iq2_xxs +17 %, iq3_xxs +13 %, iq1_s +31 %, iq4_nl +14 %, iq3_s +36 % the other way).  Either order: the same bits
+template<int TY> struct StepsOut {
+    static constexpr bool on = TY == 2 || TY == 3 || TY == 8 || TY == 10 || TY == 12 || TY == 13 || TY == 14 || TY == 17 ||
+                               TY == 22 || TY == 23 || TY == 29;
+};
 template<int TY, bool GLU>
 __global__ void __launch_bounds__(HNT) own_kernel(const KArgs a) {
     typedef Dec<TY> D;
@@ -762,44 +770,96 @@ __global__ void __launch_bounds__(HNT) own_kernel(const KArgs a) {
                 }
             }
         __syncwarp();
-#pragma unroll
-        for (int j = 0; j < HNG; ++j) {
-            if (j >= ng) break;
-            const int tok = j * 16 + r;
-            const uint4 xs4 = sbuf[tok];
-            const float xs[4] = {__uint_as_float(xs4.x), __uint_as_float(xs4.y), __uint_as_float(xs4.z), __uint_as_float(xs4.w)};
-            uint4 us4 = {};
-            if constexpr (Sums<TY>::on) us4 = ubuf[tok];
-            const float us[4] = {__uint_as_float(us4.x), __uint_as_float(us4.y), __uint_as_float(us4.z), __uint_as_float(us4.w)};
+        if constexpr (StepsOut<TY>::on) {
+            // A39: the steps outside, the token groups inside - a (step, fragment)'s 16 scales (and offsets) held for its
+            // token groups, not every step's and fragment's 128 held through the token loop (gfx1201: those spilled, 300 scratch
+            // ops a half chunk).  acc[f][j][k] takes the same products in the same step order: the same bits
 #pragma unroll
             for (int i = 0; i < SPH; ++i) {
-                const uint4 b_lo = xbuf[tok * 8 + i * 2], b_hi = xbuf[tok * 8 + i * 2 + 1];
 #pragma unroll
                 for (int f = 0; f < 2; ++f) {
-                    const ow_i8 z = {0, 0, 0, 0, 0, 0, 0, 0};
-                    float v[8];
-                    if constexpr (D::SUB == 32 && !Fs16<TY>::on) {   // one scale the 32 values: both k16 into one sum
-                        ow_i8 d = wmma(a_lo[i][f], b_lo, z, hi);
-                        d = wmma(a_hi[i][f], b_hi, d, hi);
-#pragma unroll
-                        for (int k = 0; k < 8; ++k) v[k] = (float) d[k] * scl[wp][f][i][0][8 * hi + k];
-                    } else {
-                        const ow_i8 d0 = wmma(a_lo[i][f], b_lo, z, hi), d1 = wmma(a_hi[i][f], b_hi, z, hi);
-#pragma unroll
-                        for (int k = 0; k < 8; ++k)
-                            v[k] = fmaf((float) d0[k], scl[wp][f][i][0][8 * hi + k], (float) d1[k] * scl[wp][f][i][1][8 * hi + k]);
-                    }
-                    if constexpr (Ofs16<TY>::on) {   // (the offsets x each 16 values' sum of activations: a product with ones)
-                        const uint4 ones = make_uint4(0x01010101u, 0x01010101u, 0x01010101u, 0x01010101u);
-                        const ow_i8 o0 = wmma(ones, b_lo, z, hi), o1 = wmma(ones, b_hi, z, hi);
-#pragma unroll
-                        for (int k = 0; k < 8; ++k)
-                            v[k] -= fmaf(ofs[wp][f][i][0][8 * hi + k], (float) o0[k], ofs[wp][f][i][1][8 * hi + k] * (float) o1[k]);
-                    }
+                    float s0[8], s1[8], o0s[8], o1s[8];
 #pragma unroll
                     for (int k = 0; k < 8; ++k) {
-                        acc[f][j][k] = fmaf(v[k], xs[i], acc[f][j][k]);
-                        if constexpr (Sums<TY>::on) acc[f][j][k] = fmaf(-ofs[wp][f][i][0][8 * hi + k], us[i], acc[f][j][k]);
+                        s0[k] = scl[wp][f][i][0][8 * hi + k];
+                        s1[k] = scl[wp][f][i][1][8 * hi + k];
+                        o0s[k] = (Sums<TY>::on || Ofs16<TY>::on) ? ofs[wp][f][i][0][8 * hi + k] : 0.0f;
+                        o1s[k] = Ofs16<TY>::on ? ofs[wp][f][i][1][8 * hi + k] : 0.0f;
+                    }
+#pragma unroll
+                    for (int j = 0; j < HNG; ++j) {
+                        if (j >= ng) break;
+                        const int tok = j * 16 + r;
+                        const float xsi = __uint_as_float(((const uint32_t*) &sbuf[tok])[i]);
+                        float usi = 0.0f;
+                        if constexpr (Sums<TY>::on) usi = __uint_as_float(((const uint32_t*) &ubuf[tok])[i]);
+                        const uint4 b_lo = xbuf[tok * 8 + i * 2], b_hi = xbuf[tok * 8 + i * 2 + 1];
+                        const ow_i8 z = {0, 0, 0, 0, 0, 0, 0, 0};
+                        float v[8];
+                        if constexpr (D::SUB == 32 && !Fs16<TY>::on) {   // one scale the 32 values: both k16 into one sum
+                            ow_i8 d = wmma(a_lo[i][f], b_lo, z, hi);
+                            d = wmma(a_hi[i][f], b_hi, d, hi);
+#pragma unroll
+                            for (int k = 0; k < 8; ++k) v[k] = (float) d[k] * s0[k];
+                        } else {
+                            const ow_i8 d0 = wmma(a_lo[i][f], b_lo, z, hi), d1 = wmma(a_hi[i][f], b_hi, z, hi);
+#pragma unroll
+                            for (int k = 0; k < 8; ++k) v[k] = fmaf((float) d0[k], s0[k], (float) d1[k] * s1[k]);
+                        }
+                        if constexpr (Ofs16<TY>::on) {   // (the offsets x each 16 values' sum of activations: a product with ones)
+                            const uint4 ones = make_uint4(0x01010101u, 0x01010101u, 0x01010101u, 0x01010101u);
+                            const ow_i8 q0 = wmma(ones, b_lo, z, hi), q1 = wmma(ones, b_hi, z, hi);
+#pragma unroll
+                            for (int k = 0; k < 8; ++k) v[k] -= fmaf(o0s[k], (float) q0[k], o1s[k] * (float) q1[k]);
+                        }
+#pragma unroll
+                        for (int k = 0; k < 8; ++k) {
+                            acc[f][j][k] = fmaf(v[k], xsi, acc[f][j][k]);
+                            if constexpr (Sums<TY>::on) acc[f][j][k] = fmaf(-o0s[k], usi, acc[f][j][k]);
+                        }
+                    }
+                }
+            }
+        } else {
+#pragma unroll
+            for (int j = 0; j < HNG; ++j) {
+                if (j >= ng) break;
+                const int tok = j * 16 + r;
+                const uint4 xs4 = sbuf[tok];
+                const float xs[4] = {__uint_as_float(xs4.x), __uint_as_float(xs4.y), __uint_as_float(xs4.z), __uint_as_float(xs4.w)};
+                uint4 us4 = {};
+                if constexpr (Sums<TY>::on) us4 = ubuf[tok];
+                const float us[4] = {__uint_as_float(us4.x), __uint_as_float(us4.y), __uint_as_float(us4.z), __uint_as_float(us4.w)};
+#pragma unroll
+                for (int i = 0; i < SPH; ++i) {
+                    const uint4 b_lo = xbuf[tok * 8 + i * 2], b_hi = xbuf[tok * 8 + i * 2 + 1];
+#pragma unroll
+                    for (int f = 0; f < 2; ++f) {
+                        const ow_i8 z = {0, 0, 0, 0, 0, 0, 0, 0};
+                        float v[8];
+                        if constexpr (D::SUB == 32 && !Fs16<TY>::on) {   // one scale the 32 values: both k16 into one sum
+                            ow_i8 d = wmma(a_lo[i][f], b_lo, z, hi);
+                            d = wmma(a_hi[i][f], b_hi, d, hi);
+#pragma unroll
+                            for (int k = 0; k < 8; ++k) v[k] = (float) d[k] * scl[wp][f][i][0][8 * hi + k];
+                        } else {
+                            const ow_i8 d0 = wmma(a_lo[i][f], b_lo, z, hi), d1 = wmma(a_hi[i][f], b_hi, z, hi);
+#pragma unroll
+                            for (int k = 0; k < 8; ++k)
+                                v[k] = fmaf((float) d0[k], scl[wp][f][i][0][8 * hi + k], (float) d1[k] * scl[wp][f][i][1][8 * hi + k]);
+                        }
+                        if constexpr (Ofs16<TY>::on) {   // (the offsets x each 16 values' sum of activations: a product with ones)
+                            const uint4 ones = make_uint4(0x01010101u, 0x01010101u, 0x01010101u, 0x01010101u);
+                            const ow_i8 o0 = wmma(ones, b_lo, z, hi), o1 = wmma(ones, b_hi, z, hi);
+#pragma unroll
+                            for (int k = 0; k < 8; ++k)
+                                v[k] -= fmaf(ofs[wp][f][i][0][8 * hi + k], (float) o0[k], ofs[wp][f][i][1][8 * hi + k] * (float) o1[k]);
+                        }
+#pragma unroll
+                        for (int k = 0; k < 8; ++k) {
+                            acc[f][j][k] = fmaf(v[k], xs[i], acc[f][j][k]);
+                            if constexpr (Sums<TY>::on) acc[f][j][k] = fmaf(-ofs[wp][f][i][0][8 * hi + k], us[i], acc[f][j][k]);
+                        }
                     }
                 }
             }
