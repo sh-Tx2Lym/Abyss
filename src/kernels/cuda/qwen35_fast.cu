@@ -918,6 +918,15 @@ __device__ __forceinline__ float ilp_fold(float (&p)[P]) {
         for (int i = 0; i < w; ++i) p[i] += p[i + w];
     return p[0];
 }
+// A39: the state column's 128 addresses computed again for the store back (an empty asm on the pointer and the stride),
+// not kept live through the recurrence from the loads - on gfx1201 those 64-bit addresses are what spills at the ends
+// (gdn_core T=1: 176 scratch ops a call).  The same stores, the same bits; SB = 0 leaves the kernel as it was
+template <int SB>
+__device__ __forceinline__ void a39_col_again(float*& col, size_t& stride) {
+#if defined(STRATA_USE_HIP)
+    if constexpr (SB > 0) asm volatile("" : "+v"(col), "+s"(stride));
+#endif
+}
 template <int S, int P, int SB = 0>
 __global__ void __launch_bounds__(S) gdn_scan_ilp_kernel(float* __restrict__ state, const float* __restrict__ h, int T,
                                                          int C, const float* __restrict__ gate,
@@ -925,7 +934,7 @@ __global__ void __launch_bounds__(S) gdn_scan_ilp_kernel(float* __restrict__ sta
                                                          float* __restrict__ o) {
     __shared__ float ks[2][S], qs[2][S];
     const int hv = blockIdx.x, j = threadIdx.x, src = hv % h_k;
-    const size_t stride = (size_t) h_v * S;
+    size_t stride = (size_t) h_v * S;
     float* col = state + (size_t) hv * S + j;
     float st[S];
 #pragma unroll
@@ -975,6 +984,7 @@ __global__ void __launch_bounds__(S) gdn_scan_ilp_kernel(float* __restrict__ sta
         }
         o[((size_t) t * h_v + hv) * S + j] = ilp_fold<P>(pq);
     }
+    a39_col_again<SB>(col, stride);   // A39 (SB > 0): the column's addresses again, not kept through the loop
 #pragma unroll
     for (int i = 0; i < S; ++i) col[(size_t) i * stride] = st[i];
 }
@@ -994,7 +1004,7 @@ __global__ void __launch_bounds__(S) gdn_core_kernel(float* __restrict__ state, 
     __shared__ double sh[2][4];
     __shared__ float s_inv;
     const int hv = blockIdx.x, j = threadIdx.x, src = hv % h_k;   // (MODULO head pairing, as gdn_step)
-    const size_t stride = (size_t) h_v * S;
+    size_t stride = (size_t) h_v * S;
     float* col = state + (size_t) hv * S + j;
     float st[S];
 #pragma unroll
@@ -1059,6 +1069,7 @@ __global__ void __launch_bounds__(S) gdn_core_kernel(float* __restrict__ state, 
         y[at] = yv;
         if (yq != nullptr) q81_store_warp(yv, yq + at / 32, j & 31);
     }
+    a39_col_again<SB>(col, stride);   // A39 (SB > 0): the column's addresses again, not kept through the loop
 #pragma unroll
     for (int i = 0; i < S; ++i) col[(size_t) i * stride] = st[i];
 }
