@@ -13,20 +13,26 @@
 using h16 = _Float16 __attribute__((ext_vector_type(16)));
 using h8 = _Float16 __attribute__((ext_vector_type(8)));
 using f8 = float __attribute__((ext_vector_type(8)));
+// gfx12 only (gfx1200 / gfx1201); a build for other targets as well compiles a trap there
+#if defined(__gfx1200__) || defined(__gfx1201__)
+#define WMMA12(a, b, c) __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(a, b, c)
+#else
+#define WMMA12(a, b, c) (__builtin_trap(), (c))
+#endif
 __device__ __forceinline__ f8 wmma(h16 a, h16 b, f8 c) {
     const int k0 = (threadIdx.x & 31) / 16 * 8;
     h8 aa, bb;
 #pragma unroll
     for (int i = 0; i < 8; ++i) { aa[i] = a[k0 + i]; bb[i] = b[k0 + i]; }
-    return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(aa, bb, c);
+    return WMMA12(aa, bb, c);
 }
 __device__ __forceinline__ f8 wmma_half(h16 a, h16 b, f8 c) {
     const bool up = (threadIdx.x & 31) >= 16;
     const h8 alo = __builtin_shufflevector(a, a, 0, 1, 2, 3, 4, 5, 6, 7), ahi = __builtin_shufflevector(a, a, 8, 9, 10, 11, 12, 13, 14, 15);
     const h8 blo = __builtin_shufflevector(b, b, 0, 1, 2, 3, 4, 5, 6, 7), bhi = __builtin_shufflevector(b, b, 8, 9, 10, 11, 12, 13, 14, 15);
-    return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(up ? ahi : alo, up ? bhi : blo, c);
+    return WMMA12(up ? ahi : alo, up ? bhi : blo, c);
 }
-__device__ __forceinline__ f8 wmma8(h8 a, h8 b, f8 c) { return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(a, b, c); }
+__device__ __forceinline__ f8 wmma8(h8 a, h8 b, f8 c) { return WMMA12(a, b, c); }
 __device__ __forceinline__ int wrow(int i, int hi) { return 8 * hi + i; }
 template <int OFF, int PAD = 0>
 __global__ void __launch_bounds__(256) k_parts(const float* __restrict__ q_abs, const uint16_t* __restrict__ lat,
