@@ -663,6 +663,76 @@ __global__ void __launch_bounds__(S) gdn_scan_kernel(float* __restrict__ state, 
 #pragma unroll
     for (int i = 0; i < S; ++i) col[(size_t) i * stride] = st[i];
 }
+// A39 (STRATA_HIP_GDN_ILP=4|8): gdn_scan_kernel with the two 128-long dot products of a row (s.k and s.q) summed in P
+// interleaved partials, combined pairwise at the end.  The original chains every FMA of a dot on the previous one, so a
+// row costs ~2 x 128 dependent latencies and one wave per SIMD has nothing to hide them with; P partials cut the chain
+// P-fold.  Another summation order: not bitwise (the state updates themselves are the same expressions).
+template <int P>
+__device__ __forceinline__ float ilp_fold(float (&p)[P]) {
+#pragma unroll
+    for (int w = P / 2; w > 0; w >>= 1)
+#pragma unroll
+        for (int i = 0; i < w; ++i) p[i] += p[i + w];
+    return p[0];
+}
+template <int S, int P>
+__global__ void __launch_bounds__(S) gdn_scan_ilp_kernel(float* __restrict__ state, const float* __restrict__ h, int T,
+                                                         int C, const float* __restrict__ gate,
+                                                         const float* __restrict__ beta, int h_k, int h_v,
+                                                         float* __restrict__ o) {
+    __shared__ float ks[2][S], qs[2][S];
+    const int hv = blockIdx.x, j = threadIdx.x, src = hv % h_k;
+    const size_t stride = (size_t) h_v * S;
+    float* col = state + (size_t) hv * S + j;
+    float st[S];
+#pragma unroll
+    for (int i = 0; i < S; ++i) st[i] = col[(size_t) i * stride];
+    float nq = 0.0f, nk = 0.0f, nv = 0.0f, ng = 0.0f, nb = 0.0f;
+    if (T > 0) {
+        nq = h[src * S + j];
+        nk = h[(h_k + src) * S + j];
+        nv = h[(2 * h_k + hv) * S + j];
+        ng = gate[hv];
+        nb = beta[hv];
+    }
+    for (int t = 0; t < T; ++t) {
+        const int bf = t & 1;
+        qs[bf][j] = nq;
+        ks[bf][j] = nk;
+        const float v = nv, dec = expf(ng), b = nb;
+        __syncthreads();
+        if (t + 1 < T) {
+            const float* row = h + (size_t) (t + 1) * C;
+            nq = row[src * S + j];
+            nk = row[(h_k + src) * S + j];
+            nv = row[(2 * h_k + hv) * S + j];
+            ng = gate[(size_t) (t + 1) * h_v + hv];
+            nb = beta[(size_t) (t + 1) * h_v + hv];
+        }
+        const float* kk = ks[bf];
+        const float* qq = qs[bf];
+        float pk[P];
+#pragma unroll
+        for (int i = 0; i < P; ++i) pk[i] = 0.0f;
+#pragma unroll
+        for (int i = 0; i < S; ++i) {
+            st[i] *= dec;
+            pk[i % P] += st[i] * kk[i];
+        }
+        const float d = (v - ilp_fold<P>(pk)) * b;
+        float pq[P];
+#pragma unroll
+        for (int i = 0; i < P; ++i) pq[i] = 0.0f;
+#pragma unroll
+        for (int i = 0; i < S; ++i) {
+            st[i] += kk[i] * d;
+            pq[i % P] += st[i] * qq[i];
+        }
+        o[((size_t) t * h_v + hv) * S + j] = ilp_fold<P>(pq);
+    }
+#pragma unroll
+    for (int i = 0; i < S; ++i) col[(size_t) i * stride] = st[i];
+}
 // gdn_scan_kernel with the launches around it (gdn_core): prep (raw rows: the q / k heads' L2 norm and the gates computed
 // here - gdn_prep_gates_kernel's arithmetic, each block its own copy, nothing written back), the recurrence, then the
 // output norm with the sigmoid gate (gdn.cu's gdn_out_norm_kernel<false>: one warp's sums in its order) and the q8_1
@@ -2787,7 +2857,16 @@ void gdn_scan(float* state, const float* h, int T, int C, const float* gate, con
         std::fprintf(stderr, "qwen35 gdn_scan: S %d, heads %d / %d\n", S, h_k, h_v);
         return;
     }
-    gdn_scan_kernel<128><<<h_v, 128, 0, s>>>(state, h, T, C, gate, beta, h_k, h_v, o);
+    // A39: STRATA_HIP_GDN_ILP=4|8 takes the split-sum kernel (not bitwise); unset / other = the original
+    static const int ilp = [] {
+        const char* v = std::getenv("STRATA_HIP_GDN_ILP");
+        const int n = v != nullptr ? std::atoi(v) : 0;
+        if (n == 4 || n == 8) std::fprintf(stderr, "qwen35 gdn_scan (A39): the prompt recurrence's dots in %d partial sums (STRATA_HIP_GDN_ILP)\n", n);
+        return n;
+    }();
+    if (ilp == 4) gdn_scan_ilp_kernel<128, 4><<<h_v, 128, 0, s>>>(state, h, T, C, gate, beta, h_k, h_v, o);
+    else if (ilp == 8) gdn_scan_ilp_kernel<128, 8><<<h_v, 128, 0, s>>>(state, h, T, C, gate, beta, h_k, h_v, o);
+    else gdn_scan_kernel<128><<<h_v, 128, 0, s>>>(state, h, T, C, gate, beta, h_k, h_v, o);
     check("gdn_scan");
 }
 void gdn_core(float* state, const float* h, int T, int C, const float* gate, const float* beta, int S, int h_k, int h_v,
