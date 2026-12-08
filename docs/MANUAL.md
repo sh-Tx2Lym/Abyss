@@ -1158,10 +1158,19 @@ GGUFs that load, the pack command (`tools/iq_pack.py --fast`), the drafter, a co
 
 From this release the engine runs Qwen/Qwen4-35B-A3B (Apache-2.0), Qwen3.8-Flash-Next's architecture (`qwen4exp`) at a
 smaller size: 40 layers (30 delta-net, 10 QSA attention), 256 experts (8 a token), hyper-connections, and an n-gram
-embedding (PLE) on layer 1 whose 160M-row table is 11.5 GB at IQ4_NL. Text only. The MTP block in unsloth's files can
+embedding (PLE) on layer 1 whose 160M-row table is 11.5 GB at IQ4_NL. Images from v1.3.260 (below). The MTP block in unsloth's files can
 draft (`STRATA_Q4X_MTP=1`, v1.3.250; setup's default for UD-IQ2_XXS, below); without a drafter the decode drafts from
 n-grams.
 
+- **Images** (v1.3.260; NVIDIA, one GPU): setup also offers unsloth's `mmproj-BF16.gguf` (0.90 GB, pinned, kept once
+  for every Qwen4 key: unsloth's, ggml-org's, Dark-Frost, LangCohesive) and runs it with `abyss-vision`, Abyss's own
+  encoder (the mmproj's `qwen3vl_merger`: Ling-3.2-air's tower with its own merger norm and mean / std 0.5; checked
+  against `tools/vision/qwen4v_ref.py`, cosine >= 0.99996 a row). The picture is resized as Qwen's processor does
+  (sides multiples of 32, 65,536 pixels at least). The image cells take M-RoPE positions (t, h, w) in the attention,
+  the QSA indexer's queries and its compressed keys (a block at its first cell's), and the n-gram table hashes them as
+  `<|image_pad|>`, as HF does. RTX 5090: a 640x448 picture (280 image tokens) encodes in 23 ms; shapes, text and a bar
+  chart were read right, one or two pictures a message, and greedy answers were the same with no drafter, MTP and
+  DFlash 2.
 - **The n-gram table stays out of VRAM.** From v1.3.252 it is read into pinned RAM at load where the RAM allows (below);
   otherwise its rows are read from the SSD (direct reads and a row cache), 16 rows a token - keep it on an NVMe. VRAM holds the rest: ~25 GB for UD-Q4_K_XL, ~23 GB for Q4_K_M, ~12 GB for UD-IQ2_XXS (4K
   context). On a smaller GPU the experts that do not fit stay in RAM (not measured yet).
@@ -1169,8 +1178,30 @@ n-grams.
   repo's `engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file`. Setup downloads shard 1 and that one table file (shared by
   every quant), not shard 2. `tools/iq_pack.py` finds the table beside shard 1, or in `../engram/`, and records it in
   the pack's `ple_table.txt`. A pack made from both shards works too.
-- **ggml-org** (`--model qwen4-35b-ggml`): one file a quant with the table inside (Q5_0 at Q4_K_M, Q8_0 at Q8_0).
+- **ggml-org** (`--model qwen4-35b-ggml`): three shards a quant (from its 2026-12-07 upload; v1.3.258): shard 1 the keys
+  only, shard 2 the table (IQ4_NL at every quant) with most of the experts, shard 3 the rest. `tools/iq_pack.py` reads
+  all three, and the engine reads the table's rows from shard 2. (Before, one file a quant: Q5_0 table at Q4_K_M,
+  Q8_0 at Q8_0; that upload is gone from the repo, and a pack made from it still runs.)
   The table may be IQ4_NL, Q4_0, Q5_0, Q5_1, Q8_0, BF16 or FP8 (Q4_0 from v1.3.251, e.g. an MXFP4 GGUF with a Q4_0 table).
+- **Derivatives** (v1.3.259), the same engine path, checked on an RTX 5090 (32K, 512 greedy tokens, mean of 2):
+  - Blackfrost-AI's [Dark-Frost-35B](https://huggingface.co/Blackfrost-AI/Dark-Frost-35B-GGUF) (`--model dark-frost-35b`,
+    experimental; agree to the repo's terms on Hugging Face first, setup sends your token): only layer 1's PLE bridge is
+    retuned; unsloth's layout (shard 2 the table only, the same rows as unsloth's), Qwen's 12-07 MTP block in shard 1.
+    Code n-gram 260.2 / MTP 356.1 / DFlash 2 339.7 tok/s, Japanese 256.1 / 280.0 / 260.3, ~24 GB of VRAM: setup writes
+    the MTP block (`--dflash` for DFlash 2).
+  - pentacoxian-dev's [LangCohesive v3.7](https://huggingface.co/pentacoxian-dev/Qwen4-35B-A3B-LangCohesive-v3.7-GGUF)
+    (`--model langcohesive-35b`): Q4_K_M-Pro, one file with the table (Q5_0) inside and the earlier MTP block. Code
+    282.6 / 330.0 / 371.6, Japanese 272.7 / 284.4 / 276.8, ~26 GB: setup writes DFlash 2 (`--mtp` for the block).
+    Its IQ3_S-Pro / IQ3_XXS-Pro are not checked.
+  - Both read the 4K prompt at full speed (3,651 / 3,691 tok/s), and answered English, Japanese and code questions right.
+- **ISTA-DASLab's GSQ-RCO** ([Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF), `--model qwen4-35b-gsq`, v1.3.260): Qwen's weights
+  quantized with GSQ and per-tensor allocations (RCO), Qwen's 12-07 MTP block in shard 1. The repo uploads no shard 2:
+  the n-gram table is `ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf` (21.8 GB), which setup downloads and `tools/iq_pack.py`
+  finds beside shard 1. Same measurement (n-gram / MTP / DFlash 2, tok/s): IQ3_XXS (the default, 15.5 GB) code
+  286.6 / 383.1 / 381.2, Japanese 279.4 / 296.4 / 290.7, ~19 GB of VRAM; IQ2_S (13.4 GB) code 300.4 / 398.2 / 410.7,
+  Japanese 288.2 / 309.6 / 307.1, ~17 GB; IQ3_S (16.6 GB) code 281.6 / 337.4 / 312.1, Japanese 276.9 / 301.1 / 295.6,
+  ~20 GB. The 4K prompt 3,434-3,533 tok/s. Setup writes the MTP block. Each gave the same tokens with every drafter,
+  and read the test pictures right. KL not measured.
 - Sampling from the model card: temperature 1.0, top_p 0.95, top_k 20. The chat template's reasoning effort
   (`xhigh` / `high` / `low` / `off`) is passed through.
 
@@ -1202,7 +1233,7 @@ Measured on an RTX 5090 (all in VRAM, a 4K prompt then 512 greedy tokens, decode
 | --- | --- | --- | --- | --- |
 | unsloth UD-Q4_K_XL + table | 24.7 + 11.5 GB | ~25 GB | 220.9 | ~3,600 |
 | unsloth UD-IQ2_XXS + table | 11.9 + 11.5 GB | ~12 GB | 240.5 | ~3,800 |
-| ggml-org Q4_K_M | 36.0 GB | ~23 GB | 222.0 | ~3,700 |
+| ggml-org Q4_K_M (the earlier one-file upload) | 36.0 GB | ~23 GB | 222.0 | ~3,700 |
 
 **The DFlash 2 drafter** (v1.3.246; on by default where it fits): RadixArk's
 [Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) (BF16 for SGLang, 0.79 GB; its repo
@@ -1266,6 +1297,12 @@ own tokens. `STRATA_Q4X_MTP` takes:
   does (UD-IQ2_XXS code 295 against 289 tok/s, one run each).
 - `<a directory>`: Qwen3.8-Flash-Next's runtime files, as before.
 
+The block in unsloth's files is Qwen's updated one since 2026-12-07 ("Update MTP weights (1207)"; setup v1.3.258
+downloads it, the trunk is as before; a file downloaded earlier is kept and still runs). The tables below were measured
+with the earlier block. v1.3.258 on an RTX 5090 with the new block (UD-Q4_K_XL, 32K context, 512 greedy tokens, median
+of 3 rounds interleaved with v1.3.255 / v1.3.256, the same tokens in every run, md5; other prompts than the tables'):
+code n-gram 266.0 / DFlash 2 364.2 / MTP 355.3 tok/s (81.1% of the drafts kept), Japanese DFlash 2 269.8 / MTP 272.6.
+
 `STRATA_Q4X_MTP_VOCAB=<int32 token ids>` (optional) computes the drafts' logits over those rows of the head only (a
 token outside can never be drafted; the verify window still decides every token): the head's 248K rows are ~0.26 ms of a
 0.7-1.2 ms draft (RTX 5090). Qwen3.8-Flash-Next's `draft_vocab.bin` (106K ids, the same tokenizer) works. The block's attention
@@ -1315,7 +1352,10 @@ English and Japanese chat answers are right on all three files.
 ```sh
 ./setup-deepseek.sh --model qwen4-35b --download-model                       # UD-Q4_K_XL (24.7 GB) + the table (11.5 GB)
 ./setup-deepseek.sh --model qwen4-35b --quant UD-IQ2_XXS --download-model    # UD-IQ2_XXS (11.9 GB) + the table
-./setup-deepseek.sh --model qwen4-35b-ggml --download-model                  # ggml-org Q4_K_M (36.0 GB)
+./setup-deepseek.sh --model qwen4-35b-ggml --download-model                  # ggml-org Q4_K_M (32.9 GB, 3 shards)
+./setup-deepseek.sh --model dark-frost-35b --download-model                  # Dark-Frost-35B UD-IQ4_XS (20.5 GB + its 11.5 GB table)
+./setup-deepseek.sh --model langcohesive-35b --download-model                # LangCohesive v3.7 Q4_K_M-Pro (36.6 GB, the table inside)
+./setup-deepseek.sh --model qwen4-35b-gsq --download-model                   # ISTA-DASLab GSQ-RCO IQ3_XXS (15.5 GB) + the Q8_0 table (21.8 GB); --quant IQ2_S / IQ3_S
 ```
 
 **RadixArk's NVFP4 checkpoint** (v1.3.249): [RadixArk/Qwen4-35B-A3B-NVFP4](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4)
@@ -1330,10 +1370,10 @@ keys and the tokenizer come from ggml-org's Q8_0 GGUF (`--meta`). The vision tow
 ```sh
 hf download RadixArk/Qwen4-35B-A3B-NVFP4 --revision 7d83fac3c8f038eebf69d6373e332853fb5001a7 \
   --local-dir ../Abyss-data/models/RadixArk/Qwen4-35B-A3B-NVFP4                    # 46.9 GB, 11 safetensors files
-./setup-deepseek.sh --model qwen4-35b-ggml --quant Q8_0 --download-model          # the --meta file (59.4 GB)
+./setup-deepseek.sh --model qwen4-35b-ggml --quant Q8_0 --download-model          # the --meta files (49.0 GB, 3 shards)
 .venv/bin/python tools/q4_nvfp4_convert.py ../Abyss-data/models/RadixArk/Qwen4-35B-A3B-NVFP4 \
   ../Abyss-data/models/RadixArk/Qwen4-35B-A3B-NVFP4-GGUF-q8dense --dense=q8_0 \
-  --meta=../Abyss-data/models/ggml-org/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q8_0.gguf     # 22.0 GB + the 20.5 GB table
+  --meta=../Abyss-data/models/ggml-org/Qwen4-35B-A3B-GGUF/Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00003.gguf     # 22.0 GB + the 20.5 GB table; shard 1, the rest found beside it
 .venv/bin/python tools/iq_pack.py --fast \
   --gguf ../Abyss-data/models/RadixArk/Qwen4-35B-A3B-NVFP4-GGUF-q8dense/Qwen4-35B-A3B-NVFP4-00001-of-00002.gguf \
   --out ../Abyss-data/models/RadixArk/Qwen4-35B-A3B-NVFP4-GGUF-q8dense/pack-fast
@@ -2402,6 +2442,7 @@ Environment variables for the engine, in the config's `"env"` block (all of Maya
 | `STRATA_JA_SYSPROMPT` | 1 | (server) DeepSeek V4 0731: a request without a system message whose last user message has kana gets the system message `日本語で答えてください。` (see "Keeping the answer in one language"); `0` = off |
 | `STRATA_KEEP_PAST_THINK` | 1 | (server) Qwen3.5-family chat templates from before 2026-11 (Ornith-1.5-122B, Qwen3.5-9B QSA) drop the `<think>` block of assistant turns before the last user message, so turn 2 cannot reuse turn 1 and reads the whole conversation again; the server gives such a template the newer test (keep it unless `preserve_thinking` is false). `0` = the template as it is |
 | `STRATA_OOMD_GUARD` | 1 | (server, Linux) Help against systemd-oomd ending the whole terminal while a big model loads: when free RAM (MemAvailable) is under 0.8x the model's size and your user slice holds 1 GiB or more of file cache, the server drops the model files' clean cached pages before the engine starts (one `[abyss] memory: released ...` line). It also leaves a small `<log>.engine-run.json` while the engine runs; if the next start finds one from an engine that did not end cleanly, it says so, quoting systemd-oomd's journal line when there is one. `0` = both off |
+| `STRATA_THINK_LATE_HOLD` | 1024 | (server) after the thinking budget (or the answer room) closed the reasoning, the answer's first this many characters are held; if the model closes its thinking again with a second `</think>` within them, that text is sent as reasoning, not as the answer (v1.3.257; Maya #1286 / #1392's case: GLM, DeepSeek V4.1). Nothing else is delayed. `0`: off (the text went out as the answer, the tag dropped) |
 | `STRATA_TOOL_NONE_NOTE` | 1 | (server) `tool_choice: "none"` in a conversation that holds tool calls: a last user turn asks for a prose answer (a call the model writes anyway is never sent, as a call or as markup); `0` = no note |
 | `STRATA_ENGINE_STALL_S` | 90 | (server) an engine silent that long with no CPU, disk or GPU work is ended and started again by the next request; `0` off |
 | `STRATA_ENGINE_START_S` | 1800 | (server) the most a start may take before READY (a model loading from the SSD takes minutes); past it the engine is ended and the start fails with a line; `0` no limit (v1.3.78) |

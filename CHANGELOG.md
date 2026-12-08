@@ -7,6 +7,95 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.260 - 2026-12-09
+
+Qwen4-35B-A3B reads images (NVIDIA, one GPU), through Abyss's own encoder - no llama.cpp:
+- `abyss-vision` reads the mmproj's `qwen3vl_merger` (unsloth's `mmproj-BF16.gguf`): Ling-3.2-air's tower with the
+  merger norm `v.post_ln` and the file's mean / std (0.5). `tools/vision/qwen4v_ref.py`, the float64 numpy reference:
+  cosine per row >= 0.99996, relative error 1.3e-3; RTX 5090 encodes a 280-token picture in 23 ms.
+- The engine takes image rows on `qwen4exp`: M-RoPE (t, h, w) in the attention, the QSA indexer's queries and its
+  compressed keys (a block at its first cell's), the n-gram (PLE) table hashing image cells as `<|image_pad|>`.
+- The server resizes as Qwen's processor does (`"prep": "qwen3vl_merger"`: multiples of 32, 65,536 pixels at least).
+- Setup offers the mmproj (0.90 GB, pinned to unsloth's commit, SHA-256 checked) for every Qwen4 key - unsloth's,
+  ggml-org's, Dark-Frost, LangCohesive - kept once in unsloth's folder.
+- Checked on an RTX 5090 (UD-Q4_K_XL; Dark-Frost, LangCohesive, ggml-org's Q4_K_M and GSQ-RCO too): shapes, printed text, a bar chart, two pictures in a message and a Japanese
+  question were answered right; greedy answers were the same with no drafter, MTP and DFlash 2.
+
+Setup installs ISTA-DASLab's GSQ-RCO GGUFs (`--model qwen4-35b-gsq`: IQ3_XXS, `--quant IQ2_S` / `IQ3_S`). The repo has
+no shard 2: setup takes its `ngram/` Q8_0 table (21.8 GB) and `tools/iq_pack.py` finds it beside shard 1. Qwen's 12-07
+MTP block is in the file and setup writes it. RTX 5090, 32K, 512 greedy tokens, mean of 2, n-gram / MTP / DFlash 2:
+IQ3_XXS code 286.6 / 383.1 / 381.2 tok/s, Japanese 279.4 / 296.4 / 290.7, ~19 GB of VRAM; IQ2_S 300.4 / 398.2 / 410.7,
+288.2 / 309.6 / 307.1, ~17 GB; IQ3_S 281.6 / 337.4 / 312.1, 276.9 / 301.1 / 295.6, ~20 GB; the same tokens with every
+drafter. KL not measured.
+
+## v1.3.259 - 2026-12-09
+
+Setup installs two Qwen4-35B-A3B derivatives (the same engine path as `--model qwen4-35b`; no engine change):
+
+- **`--model dark-frost-35b`**: Blackfrost-AI's [Dark-Frost-35B](https://huggingface.co/Blackfrost-AI/Dark-Frost-35B-GGUF)
+  UD-IQ4_XS (Apache-2.0, experimental; agree to the repo's terms on Hugging Face first - setup sends your token). Only
+  layer 1's PLE bridge is retuned; unsloth's layout, shard 2 the n-gram table only (20.5 GB + 11.5 GB), Qwen's 12-07 MTP
+  block in shard 1, which setup writes as the drafter (`--dflash`: DFlash 2 instead).
+- **`--model langcohesive-35b`**: pentacoxian-dev's
+  [Qwen4-35B-A3B-LangCohesive-v3.7](https://huggingface.co/pentacoxian-dev/Qwen4-35B-A3B-LangCohesive-v3.7-GGUF)
+  Q4_K_M-Pro (Apache-2.0; edited for answers that stay in the asked language): one 36.6 GB file with the table (Q5_0)
+  inside and the earlier MTP block; setup writes DFlash 2 where it fits (`--mtp`: the block). Its IQ3_S-Pro / IQ3_XXS-Pro
+  are not checked and not offered.
+- RTX 5090, 32K context, 512 greedy tokens, mean of 2 (tok/s, n-gram / MTP / DFlash 2): Dark-Frost code 260.2 / 356.1 /
+  339.7, Japanese 256.1 / 280.0 / 260.3, ~24 GB of VRAM; LangCohesive code 282.6 / 330.0 / 371.6, Japanese 272.7 / 284.4 /
+  276.8, ~26 GB. The same tokens in every run of a prompt, whichever drafter; a 4K prompt at 3,651 / 3,691 tok/s; English,
+  Japanese and code chat answers right on both. KL against Q8_0 is not measured.
+- docs: README, MANUAL and MODELS (EN + JA).
+
+## v1.3.258 - 2026-12-09
+
+Setup installs Qwen4-35B-A3B again: both model repos were rebuilt on Hugging Face on 2026-12-07, and the commits
+setup pinned are gone, so `--model qwen4-35b` and `--model qwen4-35b-ggml` stopped with "HTTP Error 404" in
+v1.3.257 and before.
+
+- **unsloth (`--model qwen4-35b`)**: pinned to the new commit `252c8a4e`. Shard 1 of UD-Q4_K_XL and UD-IQ2_XXS now carries
+  Qwen's updated MTP block ("Update MTP weights (1207)", the same size; the rest as before), the n-gram table file is
+  unchanged. A shard 1 downloaded before is kept with a note instead of stopping setup on its SHA-256 (it still runs;
+  delete it and run setup again for the new block), and it is read once, not on every run.
+- **ggml-org (`--model qwen4-35b-ggml`)**: its files are now three shards a quant (shard 1 the keys only, shard 2 the
+  table, now IQ4_NL at every quant, with most of the experts, shard 3 the rest): Q4_K_M 32.9 GB (was 36.0), Q8_0 49.0 GB
+  (was 59.4). Pinned to `a13293c9`; the pack reads all three and the engine reads the table from shard 2. A pack made
+  from the earlier one-file upload still runs.
+- `tools/q4_nvfp4_convert.py --meta`: shard 1 of a split GGUF is taken, with the tensors of the shards beside it (ggml-org's
+  new Q8_0 has none in shard 1). Checked on the header and tensor list; a full conversion was not run again.
+- RTX 5090, v1.3.258 against v1.3.255 / v1.3.256 (CUDA; v1.3.256 had only been compiled for CUDA), UD-Q4_K_XL with the
+  new files, 32K context, 512 greedy tokens, median of 3 rounds interleaved: code DFlash 2 364.2 / MTP 355.3 / n-gram
+  266.0 tok/s, Japanese DFlash 2 269.8 / MTP 272.6; a refused DFlash 2 falls back to MTP (355.5 code / 272.6 Japanese),
+  `STRATA_Q4X_DFLASH_FALLBACK=0` keeps none; the same tokens in every run of a prompt on all three versions (md5), and
+  the 4K prompt under `STRATA_DETERMINISTIC=1` too. ggml-org Q4_K_M (new files, 2 runs each): code n-gram 251.0 / DFlash 2 330.8,
+  Japanese 245.4 / 251.2, the same tokens with and without the drafter; the server answers on both.
+
+## v1.3.257 - 2026-12-07
+
+Fixes found in the review of Maya v1.1.89-v1.2.4: thinking the model wrote on after a budget close no longer reaches
+the answer, Inkling 2 with thinking off streams from the first token again, an engine's own error exit is not called
+a RAM shortage, and a hand-run CUDA configure builds sm_120 as documented.
+
+- **Thinking after a budget close is reasoning** (`STRATA_THINK_LATE_HOLD`, 1024 characters, server): when the thinking
+  budget (or the answer room) closed the reasoning, the model sometimes thought on in the answer and closed it again
+  with a second `</think>` - that tag was dropped, but the text before it went out as the answer (GLM, DeepSeek V4.1;
+  Maya #1286 / #1392's case). The answer's first characters after such a close are now held; a second `</think>`
+  within them sends that text as reasoning. A close by the model itself, or an answer with no second close, is
+  unchanged (the held text goes out at the limit, a call or the end). `0`: off.
+- **Inkling 2, thinking off: the answer from its first token**: the first text message was held until a line break or
+  1024 characters in case it was a reasoning note, which delayed every answer's first token. It is now held only while
+  it still opens like such a note ("The user ..."; Maya f2667d08's idea, every recorded note opens so); any other
+  answer goes out at once. The text of answers and notes is unchanged.
+- **Exit code 1 says the engine's own error**: the server quoted RAM as the likely cause for an engine that ended on its
+  own error (a refused file or setting); it now quotes the engine's last log line (Maya #1306's idea).
+- **CMake: the CUDA default before `enable_language`**: `enable_language(CUDA)` fills `CMAKE_CUDA_ARCHITECTURES` with
+  nvcc's own default (sm_75 on CUDA 13), so the sm_120 default set after it never applied - a hand-run configure built
+  sm_75 without a word (Maya saw such a build answer wrongly past ~2K tokens). The default now comes first;
+  `CUDAARCHS` in the environment still wins. The setups pass the architecture, so their builds were not affected.
+- Checked: serve tests (new cases for each), tools tests, hip_compat; a fresh configure on CUDA 13.3 says arch 120
+  (v1.3.256: 75).
+- To update, run the setup again (the model is not downloaded again).
+
 ## v1.3.256 - 2026-12-07
 
 Qwen4-35B-A3B's DFlash 2 drafter on AMD cards too, a refused DFlash 2 falls back to the MTP block instead of no

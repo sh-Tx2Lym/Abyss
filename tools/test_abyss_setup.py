@@ -9,6 +9,7 @@ engine's lib_dirs.  No GPU, no network.
 import contextlib
 import hashlib
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -417,13 +418,79 @@ class InkDSparkStep(unittest.TestCase):
             self.assertEqual(u.get("gb_by_quant", {}).get(quant, u["gb"]), -(-s1 // 10 ** 9))
         g = A.MODELS["qwen4-35b-ggml"]
         for quant in g["quants"]:
-            (path, size, sha), = g["files_by_quant"][quant]
-            self.assertEqual(path, "Qwen4-35B-A3B-%s.gguf" % quant)
-            self.assertEqual(g["prefix_tmpl"].format(q=quant), path[:-len("gguf")])
-            self.assertEqual(g.get("gb_by_quant", {}).get(quant, g["gb"]), -(-size // 10 ** 9))
+            files = g["files_by_quant"][quant]    # (three shards since ggml-org's 2026-12-07 upload)
+            self.assertEqual([f[0] for f in files], ["Qwen4-35B-A3B-%s-%05d-of-00003.gguf" % (quant, k) for k in (1, 2, 3)])
+            self.assertTrue(all(len(f[2]) == 64 for f in files))
+            self.assertTrue(files[0][0].startswith(g["prefix_tmpl"].format(q=quant)))
+            self.assertEqual(g.get("gb_by_quant", {}).get(quant, g["gb"]), -(-sum(f[1] for f in files) // 10 ** 9))
+        # unsloth's shard 1 replaced in place on 2026-12-07 (Qwen's new MTP block): the earlier bytes still accepted
+        for quant in u["quants"]:
+            (p1, s1, h1), _ = u["files_by_quant"][quant]
+            self.assertEqual(len(A.SUPERSEDED_SHA[h1]), 1)
+            self.assertNotEqual(A.SUPERSEDED_SHA[h1][0], h1)
         for m in (u, g):
             self.assertEqual(A.REVISIONS[m["repo"]], m["revision"])
             self.assertEqual(m["pack_args"], ["--fast"])
+
+    def test_the_qwen4_derivatives_are_pinned(self):
+        # (Dark-Frost-35B: unsloth's layout, shard 2 the table only; LangCohesive v3.7: one file, the table inside;
+        # both on the qwen4exp path: packed --fast, the Qwen4 drafter steps, a VRAM figure for DFlash 2's fit)
+        d = A.MODELS["dark-frost-35b"]
+        (p1, s1, h1), (p2, s2, h2) = d["files_by_quant"]["UD-IQ4_XS"]
+        self.assertEqual((p1, p2), ("UD-IQ4_XS/Dark-Frost-35B-UD-IQ4_XS-00001-of-00002.gguf",
+                                    "UD-IQ4_XS/Dark-Frost-35B-UD-IQ4_XS-00002-of-00002.gguf"))
+        self.assertEqual(d["gb"], -(-(s1 + s2) // 10 ** 9))
+        lc = A.MODELS["langcohesive-35b"]
+        ((p, s, h),) = lc["files_by_quant"]["Q4_K_M-Pro"]
+        self.assertTrue(p.startswith(lc["prefix_tmpl"].format(q="Q4_K_M-Pro")))
+        self.assertEqual(lc["gb"], -(-s // 10 ** 9))
+        for key, m in (("dark-frost-35b", d), ("langcohesive-35b", lc)):
+            self.assertIn(key, A.QWEN4_KEYS)
+            self.assertIn(key, A.QWEN4_MTP_IN_FILE)
+            self.assertEqual(A.REVISIONS[m["repo"]], m["revision"])
+            self.assertEqual(m["pack_args"], ["--fast"])
+            self.assertIn(m["quant"], A.QWEN4_VRAM_GB)
+            self.assertTrue(all(len(f[2]) == 64 for f in m["files_by_quant"][m["quant"]]))
+
+    def test_gsq_rco_takes_the_q8_table_and_its_mtp_block(self):
+        # (ISTA-DASLab's GSQ-RCO: shard 1 + the repo's ngram/ Q8_0 table in place of the shard 2 it never uploaded, the
+        # same table for every quant; the 12-07 MTP block in the file, setup's default drafter)
+        m = A.MODELS["qwen4-35b-gsq"]
+        self.assertEqual(A.REVISIONS[m["repo"]], m["revision"])
+        for q in m["quants"]:
+            (p1, s1, h1), (p2, s2, h2) = m["files_by_quant"][q]
+            self.assertEqual(p1, f"Qwen4-35B-A3B-GSQ-RCO-{q}-00001-of-00002.gguf")
+            self.assertEqual((p2, s2), ("ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf", 21760487616))
+            self.assertEqual(m.get("gb_by_quant", {}).get(q, m["gb"]), -(-(s1 + s2) // 10 ** 9))
+            self.assertIn(q, A.QWEN4_VRAM_GB)
+            self.assertTrue(len(h1) == len(h2) == 64)
+        self.assertIn("qwen4-35b-gsq", A.QWEN4_KEYS)
+        self.assertIn("qwen4-35b-gsq", A.QWEN4_MTP_IN_FILE)
+
+    def test_an_earlier_upload_is_kept_with_a_note(self):
+        # (a file the repo replaced in place, downloaded before: kept with a warning, read once, not read again on the
+        # next run; other bytes of the right size still stop setup)
+        old_body, new_body = b"o" * 100, b"n" * 100
+        old, new = hashlib.sha256(old_body).hexdigest(), hashlib.sha256(new_body).hexdigest()
+        a = Namespace(download_model=True, yes=True)
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(A.SUPERSEDED_SHA, {new: (old,)}), \
+                mock.patch.object(A.S, "say"), mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "check_shards"), \
+                mock.patch.object(A.S, "download"):
+            f = Path(d) / "m.gguf"
+            f.write_bytes(old_body)
+            groups = [("r/x", Path(d), [("q/m.gguf", 100, new)])]
+            for _ in range(2):
+                with mock.patch.object(A.S, "warn") as w, mock.patch.object(A, "sha256_of", wraps=A.sha256_of) as h:
+                    A.fetch_files(a, Path(d), groups)
+                    self.assertEqual(w.call_count, 1)
+                reads = h.call_count
+            self.assertEqual(reads, 0)    # (the second run: the mark)
+            os.utime(f, (1, 1))
+            f.write_bytes(b"y" * 100)
+            for m in Path(d).glob("*.sha256"):
+                m.unlink()
+            with mock.patch.object(A.S, "warn"), self.assertRaises(SystemExit):
+                A.fetch_files(a, Path(d), groups)
 
     def test_huihuis_two_files_are_pinned_in_their_folders(self):
         # (--model inkling2mini-huihui / -huihui-gsq: one repo, a file in its ggml-org / GSQ-RCO folder each, at one
@@ -740,6 +807,20 @@ class MtpQ4Step(unittest.TestCase):
         on, env = self.run_step(no_mtp=True)
         self.assertFalse(on)
         self.assertNotIn("STRATA_Q4X_MTP", env)
+
+    def test_dark_frost_takes_its_mtp_block_by_default(self):
+        # (Dark-Frost-35B carries Qwen's 12-07 MTP block: faster than DFlash 2 there on code and Japanese)
+        on, env = self.run_step(model="dark-frost-35b", quant="UD-IQ4_XS")
+        self.assertTrue(on)
+        self.assertEqual(env["STRATA_Q4X_MTP"], "1")
+        self.assertNotIn("STRATA_Q4X_DFLASH", env)
+        self.assertFalse(self.run_step(model="dark-frost-35b", quant="UD-IQ4_XS", no_mtp=True)[0])
+
+    def test_langcohesive_keeps_dflash_unless_asked(self):
+        on, env = self.run_step(model="langcohesive-35b", quant="Q4_K_M-Pro")
+        self.assertFalse(on)
+        self.assertEqual(env["STRATA_Q4X_DFLASH"], "/x/d.gguf")
+        self.assertTrue(self.run_step(model="langcohesive-35b", quant="Q4_K_M-Pro", mtp=True)[0])
 
     def test_ggml_files_have_no_block(self):
         on, env = self.run_step(model="qwen4-35b-ggml", mtp=True)
@@ -2350,6 +2431,44 @@ class Gemma4(unittest.TestCase):
                 mock.patch.object(A.S, "fail", side_effect=SystemExit) as fail, self.assertRaises(SystemExit):
             A.main()
         self.assertIn("Gemma 4 runs on NVIDIA GPUs only", fail.call_args.args[0])
+
+
+class Qwen4Vision(unittest.TestCase):
+    """Qwen4-35B-A3B's images: unsloth's mmproj-BF16.gguf pinned (the commit abyss-vision was checked against), set up
+    through vision_ink_step with prep qwen3vl_merger, kept once in unsloth's folder for every Qwen4 key."""
+
+    def test_the_pinned_file(self):
+        m = A.QWEN4_MMPROJ
+        self.assertEqual((m["repo"], m["revision"]),
+                         ("unsloth/Qwen4-35B-A3B-GGUF", "252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c"))
+        self.assertEqual(m["file"], ("mmproj-BF16.gguf", 902822144,
+                                     "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e"))
+
+    def test_named_with_its_prep(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            exe = d / "build" / "abyss"
+            exe.parent.mkdir()
+            exe.write_text("")
+            exe.with_name("abyss-vision").write_text("")
+            cfg = d / "abyss-qwen4-35b-q4_k_xl.json"
+            cfg.write_text(json.dumps({"exe": str(exe)}), encoding="utf-8")
+            urls = []
+
+            def fetch(url, dst, name):
+                urls.append(url)
+                Path(dst).write_bytes(b"\0" * 16)
+            a = Namespace(no_vision=False, yes=True, download_model=True)
+            pin = {**A.QWEN4_MMPROJ, "file": ("mmproj-BF16.gguf", 16, "0" * 64)}
+            with mock.patch.object(A.S, "download", side_effect=fetch), mock.patch.object(A, "verified", return_value=True), \
+                    mock.patch.object(A.S, "step"), mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "say"), \
+                    mock.patch.object(A.S, "fail", side_effect=SystemExit):
+                A.vision_ink_step(a, d / "data", d / "q.gguf", cfg, [{"index": 0}], "cuda", pin, "qwen3vl_merger")
+            v = json.loads(cfg.read_text(encoding="utf-8"))["vision"]
+            self.assertEqual(urls, ["https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/"
+                                    "252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c/mmproj-BF16.gguf"])
+            self.assertEqual(v["prep"], "qwen3vl_merger")
+            self.assertEqual(v["mmproj"], str(d / "data" / "models" / "unsloth" / "Qwen4-35B-A3B-GGUF" / "mmproj-BF16.gguf"))
 
 
 class InklingMiniVision(unittest.TestCase):
