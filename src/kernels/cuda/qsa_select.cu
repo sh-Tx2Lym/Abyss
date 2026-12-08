@@ -464,6 +464,168 @@ __global__ void __launch_bounds__(TK_T) block_topk_reg_kernel(const float* __res
     }
 }
 
+// ---- A39 (Tartarus): the top-k past the register kernel's reach (qsa_block_topk_wide in the header).  The ref kernel
+// gives each of its 256 threads a run of consecutive blocks (strided reads) and walks the 256 digits on thread 0 - at
+// 505K cells ~0.5 ms a query on gfx1201.  Here: 1,024 threads, every pass reads the row coalesced, each thread adds its
+// weights to its warp's histogram through a one-entry run cache (the top digits of similar scores repeat: one atomic
+// per run, not per block), the digit by a suffix scan of 256 threads (block_topk_reg_kernel<true>'s), then the count
+// and the emit over warp-owned spans of consecutive blocks (rows of 32), so the cells come out ascending.
+constexpr int TW_T = 1024, TW_W = TW_T / 32, TW_U = 8;   // TW_U: the loads a thread keeps in flight
+
+__global__ void __launch_bounds__(TW_T) block_topk_wide_kernel(const float* __restrict__ scores,
+                                                               const int32_t* __restrict__ steps, int64_t max_blocks,
+                                                               int64_t cap, int32_t* __restrict__ ids) {
+    __shared__ int hist[TW_W][256];
+    __shared__ int s_seg[8];
+    __shared__ int s_digit, s_above;
+    __shared__ int s_gt[TW_W], s_eq[TW_W], s_sel0[TW_W], s_eq0[TW_W];
+    const int64_t qi = blockIdx.x;
+    const int32_t* st = steps + qi * kStepCount;
+    const int64_t n_kv = st[kStepNKv], n_bid = st[kStepNBid], width = st[kStepWidth];
+    int32_t* out = ids + qi * cap;
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    if (n_kv <= width) {
+        for (int64_t j = t; j < n_kv; j += TW_T) out[j] = (int32_t) j;
+        return;
+    }
+    const float* sc = scores + qi * max_blocks;
+    const int64_t nb = n_bid + 1;
+    const int tail_w = (int) (n_kv - n_bid * R);   // block n_bid's cells (0 when n_kv is a multiple of R)
+    uint32_t prefix = 0;
+    int above = 0;
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        for (int i = lane; i < 256; i += 32) hist[warp][i] = 0;
+        __syncthreads();
+        const uint32_t hi_mask = shift == 24 ? 0u : (0xffffffffu << (shift + 8));
+        int run_d = -1, run_w = 0;
+        for (int64_t b0 = t; b0 < nb; b0 += (int64_t) TW_T * TW_U) {
+            float f[TW_U];                             // the loads first: TW_U in flight, not one at a time
+#pragma unroll
+            for (int u = 0; u < TW_U; ++u) {
+                const int64_t b = b0 + (int64_t) u * TW_T;
+                f[u] = b < nb ? sc[b] : 0.f;
+            }
+#pragma unroll
+            for (int u = 0; u < TW_U; ++u) {
+                const int64_t b = b0 + (int64_t) u * TW_T;
+                const int w = b < n_bid ? R : (b == n_bid ? tail_w : 0);
+                const uint32_t k = order_key(f[u]);
+                if (w == 0 || (k & hi_mask) != (prefix & hi_mask)) continue;
+                const int d = (int) ((k >> shift) & 255u);
+                if (d == run_d) {
+                    run_w += w;
+                } else {
+                    if (run_w) atomicAdd(&hist[warp][run_d], run_w);
+                    run_d = d;
+                    run_w = w;
+                }
+            }
+        }
+        if (run_w) atomicAdd(&hist[warp][run_d], run_w);
+        __syncthreads();
+        int v = 0, x = 0;
+        if (t < 256) {                                 // fold the warps' histograms; digit t's weight
+#pragma unroll 8
+            for (int w2 = 0; w2 < TW_W; ++w2) v += hist[w2][t];
+            x = v;                                     // the suffix sum S(t) = weight at digits >= t
+#pragma unroll
+            for (int o = 1; o < 32; o <<= 1) {
+                const int y = __shfl_down_sync(0xffffffffu, x, o);
+                if (lane + o < 32) x += y;
+            }
+            if (lane == 0) s_seg[warp] = x;
+        }
+        __syncthreads();
+        if (t < 256) {                                 // the largest d >= 1 with above + S(d) >= width (else 0)
+            int S = x;
+            for (int w2 = warp + 1; w2 < 8; ++w2) S += s_seg[w2];
+            const int S1 = S - v;
+            const bool c = (int64_t) (above + S) >= width;
+            const bool cn = t < 255 && (int64_t) (above + S1) >= width;
+            if (t >= 1 && c && !cn) {
+                s_digit = t;
+                s_above = above + S1;
+            }
+            if (t == 1 && !c) {
+                s_digit = 0;
+                s_above = above + S;
+            }
+        }
+        __syncthreads();
+        prefix |= (uint32_t) s_digit << shift;
+        above = s_above;
+    }
+    const uint32_t thr = prefix;
+    const int eq_budget = (int) (width - above);       // cells at thr that fit, lowest index first
+    // the warp's span: rows of 32 consecutive blocks
+    const int64_t rows = (nb + TW_T - 1) / TW_T;
+    const int64_t w0 = (int64_t) warp * 32 * rows, w1 = w0 + 32 * rows < nb ? w0 + 32 * rows : nb;
+    int gt = 0, eq = 0;
+    for (int64_t b0 = w0 + lane; b0 < w1; b0 += 32 * TW_U) {
+        float f[TW_U];
+#pragma unroll
+        for (int u = 0; u < TW_U; ++u) {
+            const int64_t b = b0 + 32 * u;
+            f[u] = b < w1 ? sc[b] : 0.f;
+        }
+#pragma unroll
+        for (int u = 0; u < TW_U; ++u) {
+            const int64_t b = b0 + 32 * u;
+            const int w = b < w1 ? (b < n_bid ? R : tail_w) : 0;
+            const uint32_t k = order_key(f[u]);
+            if (k > thr) gt += w;
+            else if (k == thr) eq += w;
+        }
+    }
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) {
+        gt += __shfl_xor_sync(0xffffffffu, gt, o);
+        eq += __shfl_xor_sync(0xffffffffu, eq, o);
+    }
+    if (lane == 0) {
+        s_gt[warp] = gt;
+        s_eq[warp] = eq;
+    }
+    __syncthreads();
+    if (t == 0) {                                      // per warp: the cells before its span, the ties before it
+        int sel = 0, eb = 0;
+        for (int w2 = 0; w2 < TW_W; ++w2) {
+            const int e2 = s_eq[w2];
+            const int take = eq_budget - eb <= 0 ? 0 : (eq_budget - eb < e2 ? eq_budget - eb : e2);
+            s_sel0[w2] = sel;
+            s_eq0[w2] = eb;
+            sel += s_gt[w2] + take;
+            eb += e2;
+        }
+    }
+    __syncthreads();
+    int run_sel = s_sel0[warp], run_eq = s_eq0[warp];
+    for (int64_t r0 = w0; r0 < w1; r0 += 32) {
+        const int64_t b = r0 + lane;
+        const int w = b < w1 ? (b < n_bid ? R : tail_w) : 0;
+        const uint32_t k = w ? order_key(sc[b]) : 0u;
+        const int my_gt = (w && k > thr) ? w : 0, my_eq = (w && k == thr) ? w : 0;
+        int pe = my_eq;                                // ties up to and with this lane
+#pragma unroll
+        for (int o = 1; o < 32; o <<= 1) {
+            const int y = __shfl_up_sync(0xffffffffu, pe, o);
+            if (lane >= o) pe += y;
+        }
+        const int left = eq_budget - (run_eq + pe - my_eq);
+        const int my_sel = my_gt + (left <= 0 ? 0 : (left < my_eq ? left : my_eq));
+        int ps = my_sel;
+#pragma unroll
+        for (int o = 1; o < 32; o <<= 1) {
+            const int y = __shfl_up_sync(0xffffffffu, ps, o);
+            if (lane >= o) ps += y;
+        }
+        int32_t* dst = out + run_sel + ps - my_sel;
+        for (int c = 0; c < my_sel; ++c) dst[c] = (int32_t) (b * R + c);
+        run_eq += __shfl_sync(0xffffffffu, pe, 31);
+        run_sel += __shfl_sync(0xffffffffu, ps, 31);
+    }
+}
+
 
 #if defined(__HIPCC__)
 // ---- A39 (Tartarus, HIP only; STRATA_HIP_QSA_SCORES): two prompt-side block scorers for AMD, both blocks < n_bid only
@@ -779,6 +941,12 @@ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64
     // the kernel that reads them from memory on every pass
     static const bool old = std::getenv("STRATA_TOPK_OLD") != nullptr;
     if (nq <= 0) return;
+    // A39 STRATA_QSA_TOPK_WIDE=1: past the register kernel's reach, the wide kernel instead of the ref (the same ids)
+    static const bool wide = [] { const char* v = std::getenv("STRATA_QSA_TOPK_WIDE"); return v != nullptr && std::atoi(v) != 0; }();
+    if (!old && wide && max_blocks > (int64_t) TK_T * TK_PER) {
+        qsa_block_topk_wide(scores, steps, nq, max_blocks, cap, s, ids, stream);
+        return;
+    }
     if (old || max_blocks > (int64_t) TK_T * TK_PER) {
         qsa_block_topk_ref(scores, steps, nq, max_blocks, cap, s, ids, stream);
         return;
@@ -795,6 +963,18 @@ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64
     static const bool par = [] { const char* v = std::getenv("STRATA_QSA_TOPK_PAR"); return v == nullptr || std::atoi(v) != 0; }();
 #endif
     qsa_block_topk_variant(scores, steps, nq, max_blocks, cap, s, ids, stream, par);
+}
+
+void qsa_block_topk_wide(const float* scores, const int32_t* steps, int64_t nq, int64_t max_blocks, int64_t cap,
+                         const QsaShapes& s, int32_t* ids, void* stream) {
+    if (nq <= 0) return;
+    if (s.idx_block != R || cap < qsa_selection_width(kTopkMaxCells, s)) {
+        std::fprintf(stderr, "qsa_block_topk_wide: unsupported geometry or cap\n");
+        std::exit(1);
+    }
+    block_topk_wide_kernel<<<(unsigned) nq, TW_T, 0, (cudaStream_t) stream>>>(scores, steps, max_blocks, cap, ids);
+    const cudaError_t e = cudaGetLastError();
+    if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_topk_wide: %s\n", cudaGetErrorString(e)); std::exit(1); }
 }
 
 void qsa_block_topk_variant(const float* scores, const int32_t* steps, int64_t nq, int64_t max_blocks, int64_t cap,
