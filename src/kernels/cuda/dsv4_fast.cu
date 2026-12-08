@@ -366,7 +366,9 @@ __global__ void __launch_bounds__(IW_WAVES * 32) idx_score_wmma_kernel(const flo
                                                                        const uint16_t* __restrict__ K,
                                                                        const float* __restrict__ w, int n_vis,
                                                                        float* __restrict__ score) {
-    __shared__ __align__(32) _Float16 s_qh[H][128], s_ql[H][128];
+    // (A39: rows padded 16 halves - the WMMA's B reads 16 heads' rows at one column, and rows 256 B apart put them on
+    // few LDS banks; 16 keeps each row 32-byte aligned.  The layout only: the same bits)
+    __shared__ __align__(32) _Float16 s_qh[H][128 + 16], s_ql[H][128 + 16];
     __shared__ float s_w[H];
     for (int i = threadIdx.x; i < H * 128; i += blockDim.x) {
         const float v = iq[i];
