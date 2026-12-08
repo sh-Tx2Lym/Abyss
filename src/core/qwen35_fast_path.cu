@@ -2077,6 +2077,7 @@ bool Glm5Model::fast_qwen35_attn(int il, int64_t p64, std::string& err) {
         static const bool dense = getenv("STRATA_Q4X_DENSE") != nullptr;   // (A/B: every cell, as below 2,051)
         width = dense ? p + 1 : (int) k::qsa_selection_width(p64 + 1, sh);
         if (width < p + 1) {   // past 2,051 cells: the indexer's selection, gathered
+            if (F->prof_on) F->mark("q35_a_prep");   // (A39 PROF: the attention's phases - prep, scores, topk, remap)
             k::rms_norm_weighted(F->q4_iq, Ly.q4_iqn, g.idx_heads, g.idx_key, g.norm_eps, (void*) s);
             // STRATA_Q4X_ROPE_PAIRS (CUDA default on): a thread a pair, not a thread a row (the same bits, ~4.5 us a layer)
 #if defined(STRATA_USE_HIP)
@@ -2088,9 +2089,12 @@ bool Glm5Model::fast_qwen35_attn(int il, int64_t p64, std::string& err) {
                                                                  F->q4_cos, F->q4_sin, F->q4_pos, (void*) s);
             k::qsa_block_scores(Ly.q4_pooled, Ly.q4_dead, F->q4_iq, F->q4_step, 1, F->q4_max_blocks, sh, F->q4_scores,
                                 (void*) s);
+            if (F->prof_on) F->mark("q35_a_scores");
             k::qsa_block_topk(F->q4_scores, F->q4_step, 1, F->q4_max_blocks, F->q4_cap, sh, F->q4_ids, (void*) s);
+            if (F->prof_on) F->mark("q35_a_topk");
             // (a window: the selection as VRAM rows, the older cells read into the far rows)
             const int32_t* ids = win ? kvw::remap(F, Ly, F->q4_ids, F->q4_cap, F->q4_step, 1, s) : F->q4_ids;
+            if (F->prof_on && win) F->mark("q35_a_remap");
             if (!(rows_attn && q35::attn_decode_rows(F->q35_q, Ly.kc, Ly.vc, ids, F->q4_cap, F->q4_step, 1, width,
                                                      g.n_head, g.attn_head_kv, D, 1.0f / std::sqrt((float) D),
                                                      F->q35_part, F->q35_ao, s, 0, q35_kv_)))
@@ -2110,6 +2114,7 @@ bool Glm5Model::fast_qwen35_attn(int il, int64_t p64, std::string& err) {
     else if (!done)
         q35::attn_decode(F->q35_q, Ly.kc, Ly.vc, g.n_head, g.attn_head_kv, D, p + 1, 1.0f / std::sqrt((float) D),
                          F->q35_part, F->q35_ao, s, q35_kv_);
+    if (F->prof_on) F->mark("q35_a_attn");   // (gather + the attention kernel; q35_attend after it: gate, MemT)
     if (dumps) {
         q35_dump(s, "Qcur", il, F->q35_q, HD);
         q35_dump(s, "attn_pregate", il, F->q35_ao, HD);
