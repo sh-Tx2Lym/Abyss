@@ -29,6 +29,7 @@
 // window ring has kSpecSlack spare rows, a KV slot's rows are written at their position's row and become visible only
 // past it, and a ratio-2 slot parks a pair's first token in the pair's own entry (kV41PendRing).
 #include "glm_fast_state.hpp"
+#include "q35_kv_window.hpp"
 #include "strata/core/glm_model.hpp"
 #include "strata/kernels/inkling_fast.hpp"
 #include "strata/kernels/qsa27.hpp"
@@ -2460,8 +2461,13 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
                 j[1] = {Ly.ak.q, V->xq, V->x, V->q35_k, nullptr, 1.0f, Ly.ak.type, E, KV};
                 j[2] = {Ly.av.q, V->xq, V->x, V->q35_v, nullptr, 1.0f, Ly.av.type, E, KV};
                 if (!q4x_mvn(j, 3, T, s)) { err = "qwen4exp verify: the attention projections"; return false; }
+                // (A39 KV window, q35_kv_window.hpp: the rows through the ring, to RAM; the selections remapped below)
+                const bool win = kvw::on(F, Ly);
+                if (win && !kvw::sync(F, F->L[(size_t) il], p0, s)) { err = "qwen4exp verify: the KV window's ring"; return false; }
                 q35::attn_prep_rows(V->q35_qf, V->q35_k, V->q35_v, Ly.q_norm, Ly.k_norm, g.norm_eps, g.n_head, g.attn_head_kv, D,
-                                    g.n_rot, g.rope_base, p0, T, Ly.kc, Ly.vc, V->q35_q, s, q35_kv_);
+                                    g.n_rot, g.rope_base, p0, T, win ? kvw::wk(F, Ly, p0) : Ly.kc,
+                                    win ? kvw::wv(F, Ly, p0) : Ly.vc, V->q35_q, s, q35_kv_);
+                if (win) kvw::after_append(F, F->L[(size_t) il], p0, T, s);
                 const float scale = 1.0f / std::sqrt((float) D);
                 // STRATA_Q4X_QSA_DECODE (on for CUDA, off on HIP): the QSA layer's keys and attention for the window's
                 // columns at once (below); the same bits
@@ -2505,7 +2511,9 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
                                             F->q4_pf_scores, (void*) s);
                         k::qsa_block_topk(F->q4_pf_scores, V->q4_steps, T, F->q4_max_blocks, F->q4_cap, sh, F->q4_pf_ids,
                                           (void*) s);
-                        cols_done = q35::attn_decode_rows(V->q35_q, Ly.kc, Ly.vc, F->q4_pf_ids, F->q4_cap, V->q4_steps, T,
+                        const int32_t* ids =
+                            win ? kvw::remap(F, Ly, F->q4_pf_ids, F->q4_cap, V->q4_steps, T, s) : F->q4_pf_ids;
+                        cols_done = q35::attn_decode_rows(V->q35_q, Ly.kc, Ly.vc, ids, F->q4_cap, V->q4_steps, T,
                                                           F->q4_cap, g.n_head, g.attn_head_kv, D, scale, F->q4_pf_part,
                                                           V->q35_ao, s, 0, q35_kv_);
                     } else if (dense_all) {
@@ -2524,7 +2532,8 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
                         k::qsa_block_scores(Ly.q4_pooled, Ly.q4_dead, V->q4_iq + (size_t) t * IH * ID, st, 1, F->q4_max_blocks, sh,
                                             F->q4_scores, (void*) s);
                         k::qsa_block_topk(F->q4_scores, st, 1, F->q4_max_blocks, F->q4_cap, sh, F->q4_ids, (void*) s);
-                        q35::gather_rows(Ly.kc, Ly.vc, F->q4_ids, w, KV, F->q4_ks, F->q4_vs, s, q35_kv_);
+                        q35::gather_rows(Ly.kc, Ly.vc, win ? kvw::remap(F, Ly, F->q4_ids, F->q4_cap, st, 1, s) : F->q4_ids,
+                                         w, KV, F->q4_ks, F->q4_vs, s, q35_kv_);
                         q35::attn_decode(q, F->q4_ks, F->q4_vs, g.n_head, g.attn_head_kv, D, w, scale, F->q35_part, ao, s);
                     } else {
                         q35::attn_decode(q, Ly.kc, Ly.vc, g.n_head, g.attn_head_kv, D, (int) (p + 1), scale, F->q35_part, ao, s,

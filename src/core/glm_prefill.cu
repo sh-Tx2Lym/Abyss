@@ -17,6 +17,7 @@
 // routing also feeds the expert tiers' LFU counts, so the decode that follows starts from this conversation's
 // experts.  STRATA_GLM_NO_PREFILL=1 keeps the token-at-a-time prompt (A/B).
 #include "glm_fast_state.hpp"
+#include "q35_kv_window.hpp"
 #include "glm_pool_pin.hpp"
 #include "strata/kernels/dsv4_fast.hpp"
 #include "strata/kernels/ernie_fast.hpp"
@@ -5219,11 +5220,22 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                     if (!mmq_gemm(Ly.ak, KV, E, xs, B.k, tn)) hgemm_q(Ly.ak, KV, E, x16, E, B.k, KV, tn, 0.0f);
                     if (!mmq_gemm(Ly.av, KV, E, xs, B.v, tn)) hgemm_q(Ly.av, KV, E, x16, E, B.v, KV, tn, 0.0f);
                     S->mark("q35_proj", s);
+                    // (A39 KV window, q35_kv_window.hpp: the layer's chunk on a flat cache - the ring, or the staging
+                    // with the cells before it from RAM - then its rows to RAM and the ring)
+                    const bool win = kvw::on(F, Ly);
+                    if (win && t0 == 0 && !kvw::prompt_begin(F, F->L[(size_t) il], p0, T, s)) {
+                        err = "glm prefill: the KV window's staging";
+                        return false;
+                    }
                     q35::attn_prep_rows(B.qf, B.k, B.v, Ly.q_norm, Ly.k_norm, g.norm_eps, g.n_head, g.attn_head_kv, D,
                                         g.n_rot, g.rope_base, pt0, tn, Ly.kc, Ly.vc, B.q, s, q35_kv_);
                     if (g.q4x) {
                         Q4xBufs Q = carve_q4x(c, (size_t) tn, g);
                         if (!q4_attn(il, pt0, tn, xs, B.q, B.ao, Q, err)) return false;
+                        if (win && t0 + tn == T && !kvw::prompt_end(F, F->L[(size_t) il], p0, T, s)) {
+                            err = "glm prefill: the KV window's copy back";
+                            return false;
+                        }
                     } else {
                         // Qwen3.8-27B QSA (qsa27.hpp): the rows' indexer keys into the block keys; the rows up to
                         // 2,051 cells attend densely below (exact: their selection is every cell), the later ones to
