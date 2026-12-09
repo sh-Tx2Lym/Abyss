@@ -43,10 +43,11 @@ build() {   # build <name> <llama dir> <projector that must be in the binary>
         echo "== $name: up to date ($b/bin/strata-vision)"; return 0
     fi
     echo "== $name: building ($llama, $GPU_TARGETS)"
+    mkdir -p "$b"
     cmake -S tools/vision -B "$b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLAMA_DIR="$llama" \
           -DGGML_HIP=ON -DGPU_TARGETS="$GPU_TARGETS" -DAMDGPU_TARGETS="$GPU_TARGETS" -DCMAKE_PREFIX_PATH="$ROCM_PATH" \
-          > "$b.configure.log" 2>&1 || { tail -30 "$b.configure.log"; return 1; }
-    cmake --build "$b" --target strata-vision -j "$(nproc)" > "$b.build.log" 2>&1 || { tail -30 "$b.build.log"; return 1; }
+          > "$b/configure.log" 2>&1 || { tail -30 "$b/configure.log"; return 1; }
+    cmake --build "$b" --target strata-vision -j "$(nproc)" > "$b/build.log" 2>&1 || { tail -30 "$b/build.log"; return 1; }
     grep -aq "$proj" "$b/bin/strata-vision" || { echo "$name: $proj is not in the binary" >&2; return 1; }
     echo "$stamp" > "$b/.stamp"
     echo "== $name: ok ($b/bin/strata-vision, $proj)"
