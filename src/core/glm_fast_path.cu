@@ -1710,7 +1710,15 @@ bool Glm5Model::fast_setup(std::string& err) {
         vis_lend_ok_ = false;
         if (const char* v = getenv("STRATA_GLM_VISION_LEND_MB"); v != nullptr && dev_ == 0) {
             const size_t vb = (size_t) std::max(0LL, std::atoll(v)) << 20;
-            if (vb > 0 && per - tail_slots(vb) >= g.n_exp_used + gf::kSpares + 8) {
+            // the slots kept beyond a route and the spares while the encoder holds the tail.  The server encodes in
+            // the requests' FIFO with the engine idle (serve/server.py, "Encode only while the engine is idle") and
+            // takes the tail back before the request runs, so a decode on the kept slots happens only when a
+            // reclaim fails (prompts then go token by token).  STRATA_GLM_VISION_MARGIN=0 lends on a pool that
+            // holds just a route and the spares beside the tail (16 GB cards: GLM-5.3 23 slots, V4.1 15)
+            int margin = 8;
+            if (const char* mv = getenv("STRATA_GLM_VISION_MARGIN"); mv != nullptr && *mv != '\0')
+                margin = std::max(0, std::atoi(mv));
+            if (vb > 0 && per - tail_slots(vb) >= g.n_exp_used + gf::kSpares + margin) {
                 k_extra = std::max(k_extra, tail_slots(vb));
                 vis_lend_ok_ = true;
             } else if (vb > 0) {
