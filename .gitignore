@@ -69,3 +69,6 @@ build-vision.bat
 /third_party/*.zip
 
 /old-configs/
+# tools/vision/build_hip.sh (A39): the V4.1 llama.cpp and the HIP encoder builds
+/third_party/llama.cpp-*/
+/build-vision-hip-*/
