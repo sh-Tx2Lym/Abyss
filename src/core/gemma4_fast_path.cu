@@ -17,6 +17,12 @@
 //               proportional RoPE turns only the first pairs)
 //   head        rms(R) * output_norm -> head_x / head_xq (fast_token's output rows on the tied output.weight, then the
 //               final logit softcap ink_softcap)
+// The prompt path (A40; prefill_half's gem4 branches call gem4_prompt_*): the same layer over a chunk's rows - the
+// projections FP16 GEMMs, the head prep the part hprep::head_prep_rows, a window layer's attention the part
+// w12::gqa_prompt_d (gk::prompt_attn: the window before p0 from the ring, the chunk's own rows from their new rows, then
+// into the ring), a full layer's (head dim 512) the token path's attend a row; the dense FFN here (FP16 GEMMs, the GELU
+// GLU), the MoE the shared prompt code with the router reading rx (in ffn's rows until the routed sum starts there);
+// each layer's residual finished at its end (gem4_prompt_ffn_out), so the next layer's norm reads R as it is.
 // The caches: FP16 rows [row][n_kv][hd] a layer (K and V); the window layers' rings ride the qwen35 snapshot
 // (q35_snap_copy).  One GPU holds every layer (no split yet); prompts run token by token (no batched prompt path yet).
 // Dumps (GLM_CB_DIR): <name>-<il>.bin a position's floats appended a call - inp_embd-0, attn_norm / attn_out /
@@ -26,6 +32,10 @@
 #include "strata/kernels/gemma4_fast.hpp"
 #include "strata/kernels/glm_fast.hpp"
 #include "strata/kernels/head_prep_rows.hpp"
+#include "strata/kernels/dequant_bf16.hpp"
+#include "strata/kernels/glm_batch.hpp"
+
+#include <cublas_v2.h>
 
 #include <cuda_runtime.h>
 
@@ -41,6 +51,7 @@ namespace strata::core {
 namespace gf = strata::kernels::glmf;
 namespace gk = strata::kernels::gem4;
 namespace hp = strata::kernels::hprep;
+namespace gb = strata::kernels::glmb;
 
 // gemma4's per-layer weights beyond FastState::Layer's, its scratch and RoPE tables (FastState::gem4)
 struct Gem4 {
@@ -327,6 +338,232 @@ bool Glm5Model::fast_gem4_layers(int64_t p, std::string& err) {
     }
     { cudaError_t e = cudaGetLastError(); if (e != cudaSuccess) { err = std::string("gemma4: ") + cudaGetErrorString(e); return false; } }
     return true;
+}
+
+// ---------------------------------------------------------------- the prompt path (A40)
+namespace {
+// the window layers' attention splits: the blocks fill the GPU twice over (gk::prompt_attn's rule), capped
+constexpr int kGemSplitsMax = 16;
+int gem_cus() {
+    static const int n = [] {
+        int dev = 0, v = 0;
+        cudaGetDevice(&dev);
+        return cudaDeviceGetAttribute(&v, cudaDevAttrMultiProcessorCount, dev) == cudaSuccess ? v : 0;
+    }();
+    return n;
+}
+int gem_splits(int tn, int n_kv) {
+    const int nb = (tn + 63) / 64;   // (16 MT rows a block, MT 4 for G 2: the widest)
+    return std::max(1, std::min(kGemSplitsMax, (2 * std::max(gem_cus(), 1) + nb * n_kv - 1) / std::max(nb * n_kv, 1)));
+}
+struct GemCarve {
+    uint8_t* base = nullptr;
+    size_t off = 0;
+    template <class Tp>
+    Tp* take(size_t n) {
+        Tp* p = base ? (Tp*) (base + off) : nullptr;
+        off += (n * sizeof(Tp) + 255u) & ~(size_t) 255u;
+        return p;
+    }
+};
+// a sub-batch's mixer: q / k / v (raw), q roped, the heads' output (and FP16), the RoPE rows, the new K / V rows (FP16),
+// the splits' parts
+struct GemMixBufs {
+    float *q, *k, *v, *qr, *ao, *part;
+    uint16_t *ao16, *kn, *vn;
+    float2* cs;
+};
+GemMixBufs gem_carve_mix(GemCarve& c, size_t tn, const Glm5Geometry& g) {
+    const size_t HD = (size_t) std::max(g.head_dim, g.gem_hd_swa), H = (size_t) g.n_head;
+    const size_t KVR = std::max((size_t) g.attn_head_kv * g.head_dim, (size_t) g.gem_kv_swa * g.gem_hd_swa);
+    GemMixBufs b{};
+    b.q = c.take<float>(tn * H * HD);
+    b.k = c.take<float>(tn * KVR);
+    b.v = c.take<float>(tn * KVR);
+    b.qr = c.take<float>(tn * H * HD);
+    b.ao = c.take<float>(tn * H * HD);
+    b.ao16 = c.take<uint16_t>(tn * H * HD);
+    b.kn = c.take<uint16_t>(tn * KVR);
+    b.vn = c.take<uint16_t>(tn * KVR);
+    b.cs = c.take<float2>(tn * HD / 2);
+    b.part = c.take<float>(strata::kernels::gem4::prompt_attn_part_floats((int) tn, (int) H, g.gem_hd_swa,
+                                                                          gem_splits((int) tn, g.gem_kv_swa)));
+    return b;
+}
+// a sub-batch of the dense FFN: gate, up, the GLU's FP16
+struct GemDenseBufs {
+    float *dg, *du;
+    uint16_t* dh16;
+};
+GemDenseBufs gem_carve_dense(GemCarve& c, size_t tn, const Glm5Geometry& g) {
+    GemDenseBufs b{};
+    b.dg = c.take<float>(tn * (size_t) g.n_ff_dense);
+    b.du = c.take<float>(tn * (size_t) g.n_ff_dense);
+    b.dh16 = c.take<uint16_t>(tn * (size_t) g.n_ff_dense);
+    return b;
+}
+// Y[t][N] = X16[t][Kd] . deq(W)[N][Kd]^T (FP16 GEMMs, F32 sums), the weight decoded to FP16 in slices of io.w16
+struct GemBlas {
+    void* blas;
+    uint16_t* w16;
+    int64_t w16_elems;
+};
+bool gem_hgemm(const WSlot& w, int N, int Kd, const uint16_t* X16, int ldx, float* Y, int ldy, int Tn, const GemBlas& io,
+               cudaStream_t s) {
+    const cublasHandle_t blas = (cublasHandle_t) io.blas;
+    const float one = 1.0f, zero = 0.0f;
+    const int rows = (int) std::max<int64_t>(1, std::min<int64_t>(N, io.w16_elems / Kd));
+    bool ok = w.q != nullptr;
+    for (int r0 = 0; ok && r0 < N; r0 += rows) {
+        const int n = std::min(rows, N - r0);
+        if (w.type == strata::kernels::glmf::kTypeBF16)
+            gb::bf16_to_f16((const uint16_t*) w.q + (size_t) r0 * Kd, io.w16, (int64_t) n * Kd, s);
+        else if (w.type == strata::kernels::glmf::kTypeF32)
+            gb::f32_to_f16((const float*) w.q + (size_t) r0 * Kd, io.w16, (int64_t) n * Kd, s);
+        else
+            strata::kernels::dequant_f16(w.type, w.q, r0, n, Kd, io.w16, s);
+        ok = cublasGemmEx(blas, CUBLAS_OP_T, CUBLAS_OP_N, n, Tn, Kd, &one, io.w16, CUDA_R_16F, Kd, X16, CUDA_R_16F, ldx,
+                          &zero, Y + r0, CUDA_R_32F, ldy, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP) ==
+             CUBLAS_STATUS_SUCCESS;
+    }
+    return ok;
+}
+bool gem_f16_ok(const WSlot& w) {
+    return w.q != nullptr && (w.type == strata::kernels::glmf::kTypeBF16 || w.type == strata::kernels::glmf::kTypeF32 ||
+                              strata::kernels::dequant_bf16_supported(w.type));
+}
+}  // namespace
+
+size_t gem4_prompt_bytes(const Glm5Geometry& g, size_t T) {
+    GemCarve a, b;
+    gem_carve_mix(a, T, g);
+    gem_carve_dense(b, T, g);
+    return std::max(a.off, b.off);
+}
+
+bool Glm5Model::gem4_prompt_ok(std::string& why) {
+    const FastState* F = fast_;
+    const Glm5Geometry& g = g_;
+    static const bool env_on = [] { const char* v = getenv("STRATA_GEM4_PREFILL"); return v == nullptr || std::atoi(v) != 0; }();
+    if (!env_on) { why = "STRATA_GEM4_PREFILL=0"; return false; }
+    if (!gk::prompt_attn_ok(g.gem_hd_swa)) { why = "the window layers' prompt attention does not run on this device"; return false; }
+    if (F == nullptr || F->gem4 == nullptr || F->gem4->att == nullptr) { why = "the token path's scratch is not allocated"; return false; }
+    for (int il = l0_; il < l1_; ++il) {
+        const auto& Ly = F->L[(size_t) il];
+        const auto& L = F->gem4->l[(size_t) il];
+        const auto ck = [&](const WSlot& w, const char* nm) {
+            if (!gem_f16_ok(w)) why += "blk." + std::to_string(il) + "." + nm + " (type " + std::to_string(w.type) + ") ";
+        };
+        ck(Ly.aq, "attn_q");
+        ck(Ly.ak, "attn_k");
+        if (!L.v_is_k) ck(Ly.av, "attn_v");
+        ck(Ly.out, "attn_output");
+        ck(Ly.ffn_gate, "ffn_gate");
+        ck(Ly.ffn_up, "ffn_up");
+        ck(Ly.ffn_down, "ffn_down");
+    }
+    return why.empty();
+}
+
+bool Glm5Model::gem4_prompt_mixer(int il, int64_t p0, int tn, const uint16_t* x16, float* mixer, bool skip_output,
+                                  const Hy4PromptIo& io, std::string& err) {
+    const GemBlas gio{io.blas, io.w16, io.w16_elems};
+    FastState* F = fast_;
+    const Glm5Geometry& g = g_;
+    const cudaStream_t s = F->cs;
+    Gem4& G = *F->gem4;
+    const auto& Ly = F->L[(size_t) il];
+    const auto& L = G.l[(size_t) il];
+    const bool swa = Ly.lag_swa;
+    const int E = g.n_embd, H = g.n_head, HD = L.hd, KV = L.kv, QD = H * HD, KVD = KV * HD;
+    const auto mark = [&](const char* nm) { if (io.mark != nullptr) io.mark(io.mark_ctx, nm, (void*) s); };
+    if (gem4_prompt_bytes(g, (size_t) tn) > io.uni_bytes) { err = "gemma4: the prompt's sub-batch does not fit its scratch"; return false; }
+    GemCarve c{io.uni};
+    GemMixBufs B = gem_carve_mix(c, (size_t) tn, g);
+    bool ok = gem_hgemm(Ly.aq, QD, E, x16, E, B.q, QD, tn, gio, s) && gem_hgemm(Ly.ak, KVD, E, x16, E, B.k, KVD, tn, gio, s) &&
+              (L.v_is_k || gem_hgemm(Ly.av, KVD, E, x16, E, B.v, KVD, tn, gio, s));
+    if (!ok) { err = "gemma4: a prompt projection GEMM failed"; return false; }
+    mark("gem4_qkv");
+    hp::rope_rows(swa ? G.freq_swa : G.freq, HD / 2, p0, tn, B.cs, s);
+    const float* vsrc = L.v_is_k ? B.k : B.v;
+    if (swa) {
+        // the chunk's K / V rows into their own buffer (row t), the attention over the ring's window + them, then the ring
+        const hp::Rows hr{B.q, QD, B.k, KVD, vsrc, KVD, Ly.q_norm, Ly.k_norm, nullptr, g.norm_eps, H, KV, HD, B.cs, 0, tn,
+                          (int64_t) tn, B.kn, B.vn, B.qr, QD};
+        if (!hp::head_prep_rows(hr, s)) { err = "gemma4: the prompt head prep"; return false; }
+        if (!gk::prompt_attn(B.qr, Ly.kc, Ly.vc, Ly.lag_ring, B.kn, B.vn, p0, tn, H, KV, HD, (int) g.n_swa, 1.0f, B.part,
+                             gem_splits(tn, KV), gem_cus(), B.ao, s)) {
+            err = "gemma4: the window layers' prompt attention";
+            return false;
+        }
+        gk::ring_put(B.kn, B.vn, p0, tn, Ly.lag_ring, KVD, Ly.kc, Ly.vc, s);
+    } else {
+        // a full layer: its rows straight into the cache (the context), then the token path's attend a row
+        const hp::Rows hr{B.q, QD, B.k, KVD, vsrc, KVD, Ly.q_norm, Ly.k_norm, nullptr, g.norm_eps, H, KV, HD, B.cs, p0, tn,
+                          (int64_t) Ly.lag_ring, Ly.kc, Ly.vc, B.qr, QD};
+        if (!hp::head_prep_rows(hr, s)) { err = "gemma4: the prompt head prep"; return false; }
+        for (int t = 0; t < tn; ++t)
+            gk::attend(B.qr + (size_t) t * QD, Ly.kc, Ly.vc, p0 + t + 1, H, KV, HD, 1.0f, G.att, B.ao + (size_t) t * QD, s);
+    }
+    mark(swa ? "gem4_attn_swa" : "gem4_attn_full");
+    if (!skip_output) {
+        gb::f32_to_f16(B.ao, B.ao16, (int64_t) tn * QD, s);
+        if (!gem_hgemm(Ly.out, E, QD, B.ao16, QD, mixer, E, tn, gio, s)) { err = "gemma4: the attention output GEMM"; return false; }
+        mark("gem4_attn_out");
+    }
+    if (gk::launch_errors() != 0 || hp::launch_errors() != 0) { err = "gemma4: a prompt kernel launch failed"; return false; }
+    return true;
+}
+
+bool Glm5Model::gem4_prompt_ffn_in(int il, int T, int sub, float* R, int ldr, float* mixer, float* rx, float* x,
+                                   uint16_t* x16, const Hy4PromptIo& io, std::string& err) {
+    const GemBlas gio{io.blas, io.w16, io.w16_elems};
+    FastState* F = fast_;
+    const Glm5Geometry& g = g_;
+    const cudaStream_t s = F->cs;
+    const auto& Ly = F->L[(size_t) il];
+    const auto& L = F->gem4->l[(size_t) il];
+    const int E = g.n_embd, FF = g.n_ff_dense;
+    const auto mark = [&](const char* nm) { if (io.mark != nullptr) io.mark(io.mark_ctx, nm, (void*) s); };
+    // the attention's sandwich: R += rms(mixer) * post_attention_norm
+    gk::add_norm_rows(R, ldr, mixer, nullptr, E, Ly.post_norm, g.norm_eps, E, nullptr, T, s);
+    // the dense FFN on rms(R) * ffn_norm, its output post-normed into mixer's rows (d1, free until the next layer)
+    gk::norm_rows(R, ldr, Ly.ffn_norm, 1.0f, g.norm_eps, E, x, E, T, s);
+    gb::f32_to_f16(x, x16, (int64_t) T * E, s);
+    for (int t0 = 0; t0 < T; t0 += sub) {
+        const int tn = std::min(sub, T - t0);
+        if (gem4_prompt_bytes(g, (size_t) tn) > io.uni_bytes) { err = "gemma4: the dense FFN's sub-batch does not fit"; return false; }
+        GemCarve c{io.uni};
+        GemDenseBufs B = gem_carve_dense(c, (size_t) tn, g);
+        const uint16_t* xt = x16 + (size_t) t0 * E;
+        if (!gem_hgemm(Ly.ffn_gate, FF, E, xt, E, B.dg, FF, tn, gio, s) || !gem_hgemm(Ly.ffn_up, FF, E, xt, E, B.du, FF, tn, gio, s)) {
+            err = "gemma4: the dense FFN's GEMMs";
+            return false;
+        }
+        gb::swiglu_f16(B.dg, B.du, B.dh16, (int64_t) tn * FF, g.lim_shexp(il), s);   // (the GELU GLU at kGeluLimit)
+        if (!gem_hgemm(Ly.ffn_down, E, FF, B.dh16, FF, mixer + (size_t) t0 * E, E, tn, gio, s)) {
+            err = "gemma4: the dense FFN's down GEMM";
+            return false;
+        }
+    }
+    gk::norm_rows(mixer, E, L.post1, 1.0f, g.norm_eps, E, mixer, E, T, s);
+    mark("gem4_dense");
+    // the MoE's inputs: the router's rx = rms(R) * ffn_gate_inp.scale / sqrt(n_embd), the experts' x = rms(R) * pre_ffw_norm_2
+    gk::norm_rows(R, ldr, L.rsc, 1.0f / std::sqrt((float) E), g.norm_eps, E, rx, E, T, s);
+    gk::norm_rows(R, ldr, L.pre2, 1.0f, g.norm_eps, E, x, E, T, s);
+    gb::f32_to_f16(x, x16, (int64_t) T * E, s);
+    mark("gem4_norm");
+    if (gk::launch_errors() != 0) { err = "gemma4: a prompt kernel launch failed"; return false; }
+    return true;
+}
+
+void Glm5Model::gem4_prompt_ffn_out(int il, int T, float* R, int ldr, const float* d1, float* ffn, cudaStream_t s) {
+    const Glm5Geometry& g = g_;
+    const auto& L = fast_->gem4->l[(size_t) il];
+    const int E = g.n_embd;
+    // the routed sum post-normed (d2, in place), then R = (R + rms(d1 + d2) * post_ffw_norm) * layer_output_scale
+    gk::norm_rows(ffn, E, L.post2, 1.0f, g.norm_eps, E, ffn, E, T, s);
+    gk::add_norm_rows(R, ldr, d1, ffn, E, L.postf, g.norm_eps, E, L.lsc, T, s);
 }
 
 }  // namespace strata::core

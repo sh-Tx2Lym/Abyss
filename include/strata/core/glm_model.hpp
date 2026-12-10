@@ -1028,6 +1028,17 @@ public:
     bool fast_gem4_layers(int64_t p, std::string& err);
     void gem4_free();
     size_t gem4_ring_bytes(int il) const;   // (a window layer's K ring, as many bytes again for V; 0 for a full layer)
+    // the prompt path (A40, gemma4_fast_path.cu; prefill_half's gem4 branches): gem4_prompt_ok - the projections have an
+    // FP16 decode and the window layers' attention runs here; the mixer of a sub-batch (its K / V rows into the caches);
+    // ffn_in - the attention's post norm into R, the dense FFN (its post-normed rows into mixer), the router's rx and
+    // the experts' x / x16; ffn_out - the routed sum's post norm and the layer's residual end (R = (R + rms(d1 + d2) *
+    // post_ffw_norm) * layer_output_scale)
+    bool gem4_prompt_ok(std::string& why);
+    bool gem4_prompt_mixer(int il, int64_t p0, int tn, const uint16_t* x16, float* mixer, bool skip_output,
+                           const Hy4PromptIo& io, std::string& err);
+    bool gem4_prompt_ffn_in(int il, int T, int sub, float* R, int ldr, float* mixer, float* rx, float* x, uint16_t* x16,
+                            const Hy4PromptIo& io, std::string& err);
+    void gem4_prompt_ffn_out(int il, int T, float* R, int ldr, const float* d1, float* ffn, cudaStream_t s);
     void giga_bind(int il, std::string& missing);
     bool giga_bind_head(std::string& missing);
     bool giga_alloc(std::string& err);
@@ -1728,6 +1739,7 @@ size_t glm_prefill_lend_bytes(const Glm5Geometry& g, size_t T, bool has_kda, boo
                               bool has_moe, bool mtp, int64_t max_ctx, size_t gstride);
 /// gigachat4: the scratch its mixers take for a sub-batch of T rows (src/core/giga_prefill.cu; the chunk's union).
 size_t giga_prompt_bytes(const Glm5Geometry& g, size_t T);
+size_t gem4_prompt_bytes(const Glm5Geometry& g, size_t T);   // (a sub-batch's scratch: gemma4_fast_path.cu, A40)
 /// deepseek32: the scratch its MLA mixer takes for a sub-batch of T rows (src/core/ds32_prefill.cu)
 size_t ds32_prompt_bytes(const Glm5Geometry& g, size_t T);
 

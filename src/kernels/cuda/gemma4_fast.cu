@@ -1,5 +1,8 @@
 // src/kernels/cuda/gemma4_fast.cu - see include/strata/kernels/gemma4_fast.hpp.
 #include "strata/kernels/gemma4_fast.hpp"
+#if defined(__HIPCC__) || defined(STRATA_USE_HIP)
+#include "strata/kernels/gqa_prompt_w12.cuh"
+#endif
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -161,10 +164,15 @@ int64_t pv_per(int64_t n) {   // (keys a split: at least 128, at most 512 splits
 
 constexpr int kNormThreads = 1024, kNormPer = 4;   // (n <= 4096)
 
-__global__ void __launch_bounds__(kNormThreads) add_norm_kernel(float* __restrict__ R, const float* __restrict__ y,
-                                                                const float* __restrict__ y2, const float* __restrict__ w,
-                                                                float eps, int n, const float* __restrict__ scale) {
+// a block a row (blockIdx.x; the decode: one block, row 0)
+__global__ void __launch_bounds__(kNormThreads) add_norm_kernel(float* __restrict__ R, int64_t ldr, const float* __restrict__ y,
+                                                                const float* __restrict__ y2, int64_t ldy,
+                                                                const float* __restrict__ w, float eps, int n,
+                                                                const float* __restrict__ scale) {
     __shared__ float sred[32];
+    R += (int64_t) blockIdx.x * ldr;
+    y += (int64_t) blockIdx.x * ldy;
+    if (y2 != nullptr) y2 += (int64_t) blockIdx.x * ldy;
     float t[kNormPer];
     float ss = 0.0f;
 #pragma unroll
@@ -183,9 +191,11 @@ __global__ void __launch_bounds__(kNormThreads) add_norm_kernel(float* __restric
     }
 }
 
-__global__ void __launch_bounds__(kNormThreads) norm_kernel(const float* x, const float* __restrict__ w, float a,
-                                                            float eps, int n, float* out) {
+__global__ void __launch_bounds__(kNormThreads) norm_kernel(const float* x, int64_t ldx, const float* __restrict__ w,
+                                                            float a, float eps, int n, float* out, int64_t ldo) {
     __shared__ float sred[32];
+    x += (int64_t) blockIdx.x * ldx;
+    out += (int64_t) blockIdx.x * ldo;
     float t[kNormPer];
     float ss = 0.0f;
 #pragma unroll
@@ -202,6 +212,46 @@ __global__ void __launch_bounds__(kNormThreads) norm_kernel(const float* x, cons
         if (i < n) out[i] = (w != nullptr ? t[k] * inv * w[i] : t[k] * inv) * a;
     }
 }
+
+#if defined(__HIPCC__) || defined(STRATA_USE_HIP)
+// the prompt path's window-layer attention on gfx12 WMMA (the part w12::gqa_prompt_d, A40): keys at positions >= p0 from
+// the chunk's new rows (FP16 [t][n_kv][HD], written there by the head prep), older ones from the ring (row j % ring) -
+// the ring keeps exactly the window, so the new rows go into it only after this
+template <int HD>
+struct RingNewKv {
+    const uint16_t *kr, *vr, *kn, *vn;
+    int64_t p0;
+    int ring, n_kv, kvh;
+    __device__ __forceinline__ uint4 row8(const uint16_t* ring_c, const uint16_t* new_c, int j, int c) const {
+        const uint16_t* r = j >= p0 ? new_c + ((size_t) (j - p0) * n_kv + kvh) * HD
+                                    : ring_c + ((size_t) (j % ring) * n_kv + kvh) * HD;
+        return *reinterpret_cast<const uint4*>(r + c * 8);
+    }
+    __device__ __forceinline__ uint4 k8(int j, int c) const { return row8(kr, kn, j, c); }
+    __device__ __forceinline__ uint4 v8(int j, int c) const { return row8(vr, vn, j, c); }
+};
+template <int HD, int G, int MT>
+__global__ void __launch_bounds__(G * MT * 32) prompt_attn_kernel(strata::kernels::w12::GpArgs a, RingNewKv<HD> kv) {
+    namespace w12 = strata::kernels::w12;
+    constexpr int BK = w12::gp_bk<HD>();
+    using Sh = w12::GpShape<HD, BK>;
+    __shared__ __align__(16) _Float16 sK[BK * Sh::kKs];
+    __shared__ __align__(16) _Float16 sV[HD * Sh::kVs];
+    RingNewKv<HD> k = kv;
+    k.kvh = (int) blockIdx.y;
+    w12::gqa_prompt_d<HD, BK, G, MT, RingNewKv<HD>, w12::GpNoBias, false, false>(a, k, w12::GpNoBias{}, sK, sV);
+}
+// the new rows into the ring (the last `ring` of them: earlier ones would be overwritten anyway)
+__global__ void ring_put_kernel(const uint16_t* __restrict__ kn, const uint16_t* __restrict__ vn, int64_t p0, int T,
+                                int ring, int row_elems, uint16_t* __restrict__ kr, uint16_t* __restrict__ vr) {
+    const int t = (T > ring ? T - ring : 0) + (int) blockIdx.y;
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= T || i >= row_elems) return;
+    const size_t dst = (size_t) ((p0 + t) % ring) * row_elems + i, src = (size_t) t * row_elems + i;
+    kr[dst] = kn[src];
+    vr[dst] = vn[src];
+}
+#endif
 
 __global__ void scale_kernel(float* x, float a, int n) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -248,15 +298,94 @@ void attend(const float* q, const uint16_t* kc, const uint16_t* vc, int64_t n, i
 
 void add_norm(float* R, const float* y, const float* y2, const float* w, float eps, int n, const float* scale,
               cudaStream_t s) {
-    if (n > kNormThreads * kNormPer) { g_errors.fetch_add(1); return; }
-    add_norm_kernel<<<1, kNormThreads, 0, s>>>(R, y, y2, w, eps, n, scale);
-    check("add_norm");
+    add_norm_rows(R, 0, y, y2, 0, w, eps, n, scale, 1, s);
 }
 
 void norm(const float* x, const float* w, float a, float eps, int n, float* out, cudaStream_t s) {
+    norm_rows(x, 0, w, a, eps, n, out, 0, 1, s);
+}
+
+void add_norm_rows(float* R, int64_t ldr, const float* y, const float* y2, int64_t ldy, const float* w, float eps, int n,
+                   const float* scale, int T, cudaStream_t s) {
+    if (T <= 0) return;
     if (n > kNormThreads * kNormPer) { g_errors.fetch_add(1); return; }
-    norm_kernel<<<1, kNormThreads, 0, s>>>(x, w, a, eps, n, out);
+    add_norm_kernel<<<T, kNormThreads, 0, s>>>(R, ldr, y, y2, ldy, w, eps, n, scale);
+    check("add_norm");
+}
+
+void norm_rows(const float* x, int64_t ldx, const float* w, float a, float eps, int n, float* out, int64_t ldo, int T,
+               cudaStream_t s) {
+    if (T <= 0) return;
+    if (n > kNormThreads * kNormPer) { g_errors.fetch_add(1); return; }
+    norm_kernel<<<T, kNormThreads, 0, s>>>(x, ldx, w, a, eps, n, out, ldo);
     check("norm");
+}
+
+bool prompt_attn_ok(int hd) {
+#if defined(__HIPCC__) || defined(STRATA_USE_HIP)
+    return hd == 256;
+#else
+    (void) hd;
+    return false;
+#endif
+}
+
+bool prompt_attn(const float* q, const uint16_t* k_ring, const uint16_t* v_ring, int ring, const uint16_t* k_new,
+                 const uint16_t* v_new, int64_t p0, int T, int n_head, int n_kv, int hd, int window, float scale,
+                 float* part, int max_splits, int ncu, float* out, cudaStream_t s) {
+#if defined(__HIPCC__) || defined(STRATA_USE_HIP)
+    namespace w12 = strata::kernels::w12;
+    if (T <= 0) return true;
+    const int G = n_kv > 0 ? n_head / n_kv : 0;
+    if (hd != 256 || G * n_kv != n_head) return false;
+    constexpr int HD = 256, BK = w12::gp_bk<HD>();
+    const int MT = G <= 2 ? 4 : G <= 4 ? 2 : 1;
+    const int BQ = 16 * MT, nb = (T + BQ - 1) / BQ;
+    // the key splits as Inkling's attn_prompt picks them: the blocks fill the GPU twice, a split 4 tiles at the least
+    const int64_t span = window > 0 ? std::min<int64_t>(p0 + T, (int64_t) window + BQ) : p0 + T;
+    const int64_t tiles = (span + BK - 1) / BK;
+    const int64_t want = ((int64_t) 2 * std::max(ncu, 1) + (int64_t) nb * n_kv - 1) / ((int64_t) nb * n_kv);
+    const int ns = (int) std::max<int64_t>(1, std::min<int64_t>({(int64_t) max_splits, want, tiles / 4}));
+    const dim3 grid((unsigned) nb, (unsigned) n_kv, (unsigned) ns);
+    const w12::GpArgs a{q, (int64_t) n_head * HD, nullptr, 0, n_head, n_kv, p0, T, window, scale, part, max_splits, out,
+                        (int64_t) n_head * HD};
+    const RingNewKv<HD> kv{k_ring, v_ring, k_new, v_new, p0, ring, n_kv, 0};
+    switch (G) {
+        case 1: prompt_attn_kernel<HD, 1, 4><<<grid, 1 * 4 * 32, 0, s>>>(a, kv); break;
+        case 2: prompt_attn_kernel<HD, 2, 4><<<grid, 2 * 4 * 32, 0, s>>>(a, kv); break;
+        case 4: prompt_attn_kernel<HD, 4, 2><<<grid, 4 * 2 * 32, 0, s>>>(a, kv); break;
+        case 8: prompt_attn_kernel<HD, 8, 1><<<grid, 8 * 1 * 32, 0, s>>>(a, kv); break;
+        default: return false;
+    }
+    check("prompt_attn");
+    if (ns > 1) {
+        w12::gqa_combine_kernel<HD><<<dim3((unsigned) n_head, (unsigned) T), HD, 0, s>>>(part, ns, max_splits, nullptr, 0,
+                                                                                     n_head, out, (int64_t) n_head * HD);
+        check("prompt_attn combine");
+    }
+    return true;
+#else
+    (void) q, (void) k_ring, (void) v_ring, (void) ring, (void) k_new, (void) v_new, (void) p0, (void) T, (void) n_head;
+    (void) n_kv, (void) hd, (void) window, (void) scale, (void) part, (void) max_splits, (void) ncu, (void) out, (void) s;
+    return false;
+#endif
+}
+
+size_t prompt_attn_part_floats(int T, int n_head, int hd, int max_splits) {
+    return (size_t) T * n_head * max_splits * (size_t) (hd + 2);
+}
+
+void ring_put(const uint16_t* k_new, const uint16_t* v_new, int64_t p0, int T, int ring, int row_elems, uint16_t* k_ring,
+              uint16_t* v_ring, cudaStream_t s) {
+#if defined(__HIPCC__) || defined(STRATA_USE_HIP)
+    if (T <= 0) return;
+    const int rows = std::min(T, ring);
+    ring_put_kernel<<<dim3((unsigned) ((row_elems + 255) / 256), (unsigned) rows), 256, 0, s>>>(k_new, v_new, p0, T, ring,
+                                                                                                row_elems, k_ring, v_ring);
+    check("ring_put");
+#else
+    (void) k_new, (void) v_new, (void) p0, (void) T, (void) ring, (void) row_elems, (void) k_ring, (void) v_ring, (void) s;
+#endif
 }
 
 void scale(float* x, float a, int n, cudaStream_t s) {

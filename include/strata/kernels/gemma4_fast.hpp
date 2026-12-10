@@ -28,6 +28,27 @@ void add_norm(float* R, const float* y, const float* y2, const float* w, float e
               cudaStream_t s);
 /// out = rms(x) * (w ? w : 1) * a.  n <= 4096; out may be x
 void norm(const float* x, const float* w, float a, float eps, int n, float* out, cudaStream_t s);
+
+// ---- the prompt path (A40): the same over T rows (a block a row: the decode's are row 0 of these)
+/// row t: R[t ldr] = (R + rms(y[t ldy] + y2[t ldy]) * w) * (scale ? scale[0] : 1)
+void add_norm_rows(float* R, int64_t ldr, const float* y, const float* y2, int64_t ldy, const float* w, float eps, int n,
+                   const float* scale, int T, cudaStream_t s);
+/// row t: out[t ldo] = rms(x[t ldx]) * (w ? w : 1) * a
+void norm_rows(const float* x, int64_t ldx, const float* w, float a, float eps, int n, float* out, int64_t ldo, int T,
+               cudaStream_t s);
+/// Whether prompt_attn serves this head dim here (HIP gfx12: 256 - the window layers)
+bool prompt_attn_ok(int hd);
+/// The rows p0 .. p0 + T - 1's attention (causal, the last `window` positions, scale, GQA): q [T][n_head][hd]; keys /
+/// values at positions >= p0 from k_new / v_new (FP16 [t][n_kv][hd]), older ones from the ring (row j % ring, which
+/// holds the window before p0); out [T][n_head][hd]; part: prompt_attn_part_floats.  The part w12::gqa_prompt_d.
+/// false: not served (the caller has another way)
+bool prompt_attn(const float* q, const uint16_t* k_ring, const uint16_t* v_ring, int ring, const uint16_t* k_new,
+                 const uint16_t* v_new, int64_t p0, int T, int n_head, int n_kv, int hd, int window, float scale,
+                 float* part, int max_splits, int ncu, float* out, cudaStream_t s);
+size_t prompt_attn_part_floats(int T, int n_head, int hd, int max_splits);
+/// The new rows (FP16 [t][row_elems]) into the ring at (p0 + t) % ring, the last `ring` of them
+void ring_put(const uint16_t* k_new, const uint16_t* v_new, int64_t p0, int T, int ring, int row_elems, uint16_t* k_ring,
+              uint16_t* v_ring, cudaStream_t s);
 /// x[i] *= a
 void scale(float* x, float a, int n, cudaStream_t s);
 
