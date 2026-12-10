@@ -1,19 +1,20 @@
-// include/strata/kernels/gqa_prompt_w12.cuh - A39 / A27: a prompt's GQA attention on gfx12 WMMA, as a part (device
-// code; include from a .cu).  Head dim 128, a ring KV cache read through the model's Kv policy, the model's score
-// term through its Bias policy, a causal mask with an optional window, a per-query sink logit, and key splits whose
-// part rows (m, l, acc[128]) a combine kernel merges.
+// include/strata/kernels/gqa_prompt_w12.cuh - A39 / A27 / A40: a prompt's GQA attention on gfx12 WMMA, as a part
+// (device code; include from a .cu).  Head dim D (128 or 256: gqa_prompt_d<D, BK, ...>; gqa_prompt<...> is D 128 with
+// 64-key tiles, Inkling's), a ring KV cache read through the model's Kv policy, the model's score term through its
+// Bias policy (GpNoBias: none), a causal mask with an optional window, an optional per-query sink logit (SINK), and
+// key splits whose part rows (m, l, acc[D]) gqa_combine_kernel<D> merges.
 //
 // Block (b, KV head, split): G MT waves, tokens 16 MT b .. + 16 MT - 1 of the KV head's G q heads; wave w: q head
-// w % G, tokens 16 (w / G) .. + 15.  64-key tiles: K row-major and V transposed (dims x keys) in LDS, both read as
-// WMMA A operands at the lane's 16-byte offset.
-//   S^T = K Q^T     (4 key blocks x 8 dim steps): lane pair (l, l ^ 16) holds token l % 16's 64 scores, 32 each
+// w % G, tokens 16 (w / G) .. + 15.  BK-key tiles (64 at D 128; 32 at D 256 keeps LDS at 37 KB): K row-major and V
+// transposed (dims x keys) in LDS, both read as WMMA A operands at the lane's 16-byte offset.
+//   S^T = K Q^T     (BK / 16 key blocks x D / 16 dim steps): lane pair (l, l ^ 16) holds token l % 16's BK scores
 //   bias, mask, an online softmax over the lane pair (the max a shuffle with l ^ 16, the sums kept per lane)
-//   O^T += V^T P^T  (8 dim blocks x 4 key blocks): P^T straight from the scores' registers (FP16); lane l holds
-//                   token l % 16's dims 16 db + 8 (l / 16) .. + 7, so the online step's rescale is one scalar a lane
+//   O^T += V^T P^T  (D / 16 dim blocks x BK / 16 key blocks): P^T straight from the scores' registers (FP16); lane l
+//                   holds token l % 16's dims 16 db + 8 (l / 16) .. + 7, so the online step's rescale is one scalar a lane
 // q is scaled then rounded to FP16 and P is rounded to FP16 (the sums of the rounded P are the row's sum), F32 sums -
 // the CUDA tensor-core kernel's precision; the order of the sums is another.
 //
-// Kv policy:   uint4 k8(int j, int c) const / v8(int j, int c) const - key j's dims 8 c .. + 7 as 8 FP16
+// Kv policy:   uint4 k8(int j, int c) const / v8(int j, int c) const - key j's dims 8 c .. + 7 as 8 FP16 (c < D / 8)
 // Bias policy: void init(int t, int h)  - the lane's token row t (clamped to the block), q head h
 //              bool tile(int dmin) const - any bias for a distance >= dmin (the tile's least, over the wave's tokens)
 //              float at(int d) const     - the bias at distance d (0 <= d; the policy checks its own extent)
@@ -27,17 +28,42 @@
 
 namespace strata::kernels::w12 {
 
-constexpr int kGpD = 128;           // head dim
-constexpr int kGpBK = 64;           // keys a tile
-constexpr int kGpKs = kGpD + 8;     // K's LDS row (halves): 272 bytes
-constexpr int kGpVs = kGpBK + 8;    // V^T's LDS row (halves): 144 bytes
-constexpr int kGpPart = kGpD + 2;   // a part row: m, l, acc[128]
-constexpr int kGpLds = (kGpBK * kGpKs + kGpD * kGpVs) * 2;   // bytes
+// a head dim and key tile's LDS layout
+template <int D, int BK>
+struct GpShape {
+    static_assert(D % 16 == 0 && BK % 16 == 0, "D and BK: multiples of 16");
+    static constexpr int kD = D;            // head dim
+    static constexpr int kBK = BK;          // keys a tile
+    static constexpr int kKs = D + 8;       // K's LDS row (halves; D 128: 272 bytes)
+    static constexpr int kVs = BK + 8;      // V^T's LDS row (halves; BK 64: 144 bytes)
+    static constexpr int kPart = D + 2;     // a part row: m, l, acc[D]
+    static constexpr int kLds = (BK * kKs + D * kVs) * 2;   // bytes
+    static constexpr int kDS = D / 16;      // dim steps (S) / dim blocks (O)
+    static constexpr int kKB = BK / 16;     // key blocks
+    static constexpr int kC = D / 8;        // 16-byte chunks a row
+};
+// the key tile a head dim takes by default: 64 keys at D 128 (A27's), 32 above (LDS under 64 KB)
+template <int D> constexpr int gp_bk() { return D <= 128 ? 64 : 32; }
+
+using Gp128 = GpShape<128, 64>;     // Inkling's (the names below)
+constexpr int kGpD = Gp128::kD;
+constexpr int kGpBK = Gp128::kBK;
+constexpr int kGpKs = Gp128::kKs;
+constexpr int kGpVs = Gp128::kVs;
+constexpr int kGpPart = Gp128::kPart;
+constexpr int kGpLds = Gp128::kLds;
+
+// no score term
+struct GpNoBias {
+    __device__ __forceinline__ void init(int, int) {}
+    __device__ __forceinline__ bool tile(int) const { return false; }
+    __device__ __forceinline__ float at(int) const { return 0.0f; }
+};
 
 struct GpArgs {
     const float* q;
     int64_t qs;
-    const float* sink;   // [T][ss] (q head h at sink[t ss + h])
+    const float* sink;   // [T][ss] (q head h at sink[t ss + h]); gqa_prompt_d<..., SINK false> does not read it
     int64_t ss;
     int H, Hkv;
     int64_t p0;
@@ -49,9 +75,12 @@ struct GpArgs {
     int64_t os;
 };
 
-template <int G, int MT, class Kv, class Bias, bool QS = false>
-__device__ __forceinline__ void gqa_prompt(const GpArgs& a, const Kv& kv, Bias bias, _Float16* sK, _Float16* sV) {
+// SINK false: no sink logit (a.sink not read; Gemma 4's), true: a.sink's (Inkling's)
+template <int D, int BK, int G, int MT, class Kv, class Bias, bool QS = false, bool SINK = true>
+__device__ __forceinline__ void gqa_prompt_d(const GpArgs& a, const Kv& kv, Bias bias, _Float16* sK, _Float16* sV) {
+    using Sh = GpShape<D, BK>;
     constexpr int NW = G * MT, BQ = 16 * MT, NT = NW * 32;
+    constexpr int DS = Sh::kDS, KB = Sh::kKB, C = Sh::kC, Ks = Sh::kKs, Vs = Sh::kVs;
     const int kvh = blockIdx.y, split = blockIdx.z, nsplit = gridDim.z;
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, hi = lane >> 4, n = lane & 15;
     const int g = warp % G, mt = warp / G, h = kvh * G + g;
@@ -59,7 +88,7 @@ __device__ __forceinline__ void gqa_prompt(const GpArgs& a, const Kv& kv, Bias b
     const int pf = (int) a.p0 + tf, pl = (int) a.p0 + tl;
     const int window = a.window;
     const int lo = window > 0 ? max(pf - window + 1, 0) : 0;
-    const int ntile = (pl - lo + kGpBK) / kGpBK;
+    const int ntile = (pl - lo + BK) / BK;
     const int per = (ntile + nsplit - 1) / nsplit;
     const int i0 = split * per, i1 = min(ntile, i0 + per);
     const int wt = tf + mt * 16;
@@ -68,11 +97,11 @@ __device__ __forceinline__ void gqa_prompt(const GpArgs& a, const Kv& kv, Bias b
     const int t = wt + n, tc = min(t, tl);   // the lane's token (tc: clamped for the loads)
     const int pt = (int) a.p0 + t;
     // QS: q as FP16 + its remainder (x 2^11 into FP16's normal range), a second WMMA a step - about F32's q
-    h8 qf[8], ql[8];
+    h8 qf[DS], ql[QS ? DS : 1];
     {
-        const float* qr = a.q + (int64_t) tc * a.qs + (size_t) h * kGpD + 8 * hi;
+        const float* qr = a.q + (int64_t) tc * a.qs + (size_t) h * D + 8 * hi;
 #pragma unroll
-        for (int ks = 0; ks < 8; ++ks) {
+        for (int ks = 0; ks < DS; ++ks) {
             const float4 x0 = *reinterpret_cast<const float4*>(qr + 16 * ks);
             const float4 x1 = *reinterpret_cast<const float4*>(qr + 16 * ks + 4);
             const float x[8] = {x0.x, x0.y, x0.z, x0.w, x1.x, x1.y, x1.z, x1.w};
@@ -80,50 +109,50 @@ __device__ __forceinline__ void gqa_prompt(const GpArgs& a, const Kv& kv, Bias b
             for (int e = 0; e < 8; ++e) {
                 const float v = x[e] * a.scale;
                 qf[ks][e] = (_Float16) v;
-                ql[ks][e] = QS ? (_Float16) ((v - (float) qf[ks][e]) * 2048.0f) : (_Float16) 0.0f;
+                if (QS) ql[ks][e] = (_Float16) ((v - (float) qf[ks][e]) * 2048.0f);
             }
         }
     }
     bias.init(tc, h);
-    f8 o[8], ol[QS ? 8 : 1];   // (QS: ol, P's remainders' products x 2^11)
+    f8 o[DS], ol[QS ? DS : 1];   // (QS: ol, P's remainders' products x 2^11)
 #pragma unroll
-    for (int db = 0; db < 8; ++db) o[db] = zero8();
+    for (int db = 0; db < DS; ++db) o[db] = zero8();
 #pragma unroll
-    for (int db = 0; db < (QS ? 8 : 1); ++db) ol[db] = zero8();
+    for (int db = 0; db < (QS ? DS : 1); ++db) ol[db] = zero8();
     float m = -INFINITY, l = 0.0f;
     for (int it = i0; it < i1; ++it) {
-        const int j0 = lo + it * kGpBK, j1 = j0 + kGpBK - 1;
+        const int j0 = lo + it * BK, j1 = j0 + BK - 1;
         __syncthreads();   // the last tile's reads done
-        for (int i = threadIdx.x; i < kGpBK * 16; i += NT) {
-            const int key = i >> 4, c = i & 15, j = j0 + key;
+        for (int i = threadIdx.x; i < BK * C; i += NT) {
+            const int key = i / C, c = i % C, j = j0 + key;
             const uint4 v = j <= pl ? kv.k8(j, c) : make_uint4(0u, 0u, 0u, 0u);
-            *reinterpret_cast<uint4*>(sK + key * kGpKs + c * 8) = v;
+            *reinterpret_cast<uint4*>(sK + key * Ks + c * 8) = v;
         }
-        for (int i = threadIdx.x; i < kGpBK / 2 * 16; i += NT) {   // a key pair's 8 dims, transposed as half pairs
-            const int k2 = 2 * (i >> 4), c = i & 15, j = j0 + k2;
+        for (int i = threadIdx.x; i < BK / 2 * C; i += NT) {   // a key pair's 8 dims, transposed as half pairs
+            const int k2 = 2 * (i / C), c = i % C, j = j0 + k2;
             const uint4 v0 = j <= pl ? kv.v8(j, c) : make_uint4(0u, 0u, 0u, 0u);
             const uint4 v1 = j + 1 <= pl ? kv.v8(j + 1, c) : make_uint4(0u, 0u, 0u, 0u);
             const uint32_t w0[4] = {v0.x, v0.y, v0.z, v0.w}, w1[4] = {v1.x, v1.y, v1.z, v1.w};
 #pragma unroll
             for (int e = 0; e < 4; ++e) {
-                *reinterpret_cast<uint32_t*>(sV + (c * 8 + 2 * e) * kGpVs + k2) = (w0[e] & 0xffffu) | (w1[e] << 16);
-                *reinterpret_cast<uint32_t*>(sV + (c * 8 + 2 * e + 1) * kGpVs + k2) = (w0[e] >> 16) | (w1[e] & 0xffff0000u);
+                *reinterpret_cast<uint32_t*>(sV + (c * 8 + 2 * e) * Vs + k2) = (w0[e] & 0xffffu) | (w1[e] << 16);
+                *reinterpret_cast<uint32_t*>(sV + (c * 8 + 2 * e + 1) * Vs + k2) = (w0[e] >> 16) | (w1[e] & 0xffff0000u);
             }
         }
         __syncthreads();
         // the wave's keys: wp1 at the most, wp0 - window + 1 at the least
         if (!(wact && j0 <= wp1 && (window <= 0 || j1 >= wp0 - window + 1))) continue;
-        f8 s[4];
+        f8 s[KB];
 #pragma unroll
-        for (int kb = 0; kb < 4; ++kb) {
+        for (int kb = 0; kb < KB; ++kb) {
             s[kb] = zero8();
-            const _Float16* kr = sK + (16 * kb + n) * kGpKs + 8 * hi;
+            const _Float16* kr = sK + (16 * kb + n) * Ks + 8 * hi;
 #pragma unroll
-            for (int ks = 0; ks < 8; ++ks) s[kb] = mma(*reinterpret_cast<const h8*>(kr + 16 * ks), qf[ks], s[kb]);
+            for (int ks = 0; ks < DS; ++ks) s[kb] = mma(*reinterpret_cast<const h8*>(kr + 16 * ks), qf[ks], s[kb]);
             if (QS) {
                 f8 sl = zero8();
 #pragma unroll
-                for (int ks = 0; ks < 8; ++ks) sl = mma(*reinterpret_cast<const h8*>(kr + 16 * ks), ql[ks], sl);
+                for (int ks = 0; ks < DS; ++ks) sl = mma(*reinterpret_cast<const h8*>(kr + 16 * ks), ql[ks], sl);
                 s[kb] += sl * (1.0f / 2048.0f);
             }
         }
@@ -132,7 +161,7 @@ __device__ __forceinline__ void gqa_prompt(const GpArgs& a, const Kv& kv, Bias b
         const bool bt = bias.tile(wp0 - j1);
         float x = -INFINITY;
 #pragma unroll
-        for (int kb = 0; kb < 4; ++kb)
+        for (int kb = 0; kb < KB; ++kb)
 #pragma unroll
             for (int i = 0; i < 8; ++i) {
                 const int j = j0 + 16 * kb + 8 * hi + i;
@@ -148,10 +177,10 @@ __device__ __forceinline__ void gqa_prompt(const GpArgs& a, const Kv& kv, Bias b
         const float f = QS ? expf(m - u) : __expf(m - u);   // (QS: the accurate exp, as attn_part_kernel)
         m = nm;
         // QS: P as FP16 + its remainder too (a second P V), the row's sum of the F32 weights - about F32 throughout
-        h8 p[4], pl[QS ? 4 : 1];
+        h8 p[KB], pl[QS ? KB : 1];
         float ls = 0.0f;
 #pragma unroll
-        for (int kb = 0; kb < 4; ++kb)
+        for (int kb = 0; kb < KB; ++kb)
 #pragma unroll
             for (int i = 0; i < 8; ++i) {
                 const float ef = QS ? expf(s[kb][i] - u) : __expf(s[kb][i] - u);
@@ -166,47 +195,81 @@ __device__ __forceinline__ void gqa_prompt(const GpArgs& a, const Kv& kv, Bias b
             }
         l = l * f + ls;
 #pragma unroll
-        for (int db = 0; db < 8; ++db) {
+        for (int db = 0; db < DS; ++db) {
             o[db] *= f;
-            const _Float16* vr = sV + (16 * db + n) * kGpVs + 8 * hi;
+            const _Float16* vr = sV + (16 * db + n) * Vs + 8 * hi;
 #pragma unroll
-            for (int kb = 0; kb < 4; ++kb) o[db] = mma(*reinterpret_cast<const h8*>(vr + 16 * kb), p[kb], o[db]);
+            for (int kb = 0; kb < KB; ++kb) o[db] = mma(*reinterpret_cast<const h8*>(vr + 16 * kb), p[kb], o[db]);
             if (QS) {
                 ol[db] *= f;
 #pragma unroll
-                for (int kb = 0; kb < 4; ++kb) ol[db] = mma(*reinterpret_cast<const h8*>(vr + 16 * kb), pl[kb], ol[db]);
+                for (int kb = 0; kb < KB; ++kb) ol[db] = mma(*reinterpret_cast<const h8*>(vr + 16 * kb), pl[kb], ol[db]);
             }
         }
     }
     l += __shfl_xor_sync(0xffffffffu, l, 16);
     if (QS)
 #pragma unroll
-        for (int db = 0; db < 8; ++db) o[db] += ol[db] * (1.0f / 2048.0f);
+        for (int db = 0; db < DS; ++db) o[db] += ol[db] * (1.0f / 2048.0f);
     if (!wact || t > tl) return;
     if (nsplit == 1) {
-        const float sk = a.sink[(int64_t) t * a.ss + h];
-        const float M = fmaxf(m, sk);
-        const float f = m == -INFINITY ? 0.0f : expf(m - M);
-        const float inv = f / (l * f + expf(sk - M));
-        float* orow = a.out + (int64_t) t * a.os + (size_t) h * kGpD + 8 * hi;
+        float inv;
+        if (SINK) {
+            const float sk = a.sink[(int64_t) t * a.ss + h];
+            const float M = fmaxf(m, sk);
+            const float f = m == -INFINITY ? 0.0f : expf(m - M);
+            inv = f / (l * f + expf(sk - M));
+        } else {
+            inv = 1.0f / l;   // (causal: a token sees itself, l > 0)
+        }
+        float* orow = a.out + (int64_t) t * a.os + (size_t) h * D + 8 * hi;
 #pragma unroll
-        for (int db = 0; db < 8; ++db) {
+        for (int db = 0; db < DS; ++db) {
             *reinterpret_cast<float4*>(orow + 16 * db) =
                 make_float4(o[db][0] * inv, o[db][1] * inv, o[db][2] * inv, o[db][3] * inv);
             *reinterpret_cast<float4*>(orow + 16 * db + 4) =
                 make_float4(o[db][4] * inv, o[db][5] * inv, o[db][6] * inv, o[db][7] * inv);
         }
     } else {
-        float* pr = a.part + (((size_t) t * a.H + h) * a.max_splits + split) * kGpPart;
+        float* pr = a.part + (((size_t) t * a.H + h) * a.max_splits + split) * Sh::kPart;
         if (hi == 0) {
             pr[0] = m;
             pr[1] = l;
         }
 #pragma unroll
-        for (int db = 0; db < 8; ++db)
+        for (int db = 0; db < DS; ++db)
 #pragma unroll
             for (int i = 0; i < 8; ++i) pr[2 + 16 * db + 8 * hi + i] = o[db][i];
     }
+}
+
+// Inkling's (A27): head dim 128, 64-key tiles
+template <int G, int MT, class Kv, class Bias, bool QS = false>
+__device__ __forceinline__ void gqa_prompt(const GpArgs& a, const Kv& kv, Bias bias, _Float16* sK, _Float16* sV) {
+    gqa_prompt_d<128, 64, G, MT, Kv, Bias, QS>(a, kv, bias, sK, sV);
+}
+
+// the key splits' part rows merged: grid (H, T), D threads; out[t][h] = sum_s e^(m_s - M) acc_s / (e^(sink - M) +
+// sum_s e^(m_s - M) l_s), M the max over the splits and the sink (sink null: none)
+template <int D>
+__global__ void __launch_bounds__(D) gqa_combine_kernel(const float* __restrict__ part, int nsplit, int max_splits,
+                                                         const float* __restrict__ sink, int64_t ss, int H,
+                                                         float* __restrict__ out, int64_t os) {
+    constexpr int P = D + 2;
+    const int h = blockIdx.x, t = blockIdx.y, d = threadIdx.x;
+    const float* pr = part + ((size_t) t * H + h) * max_splits * P;
+    const float sk = sink != nullptr ? sink[(int64_t) t * ss + h] : -INFINITY;
+    float M = sk;
+    for (int s = 0; s < nsplit; ++s) M = fmaxf(M, pr[(size_t) s * P]);
+    float L = sink != nullptr ? expf(sk - M) : 0.0f, A = 0.0f;
+    for (int s = 0; s < nsplit; ++s) {
+        const float ms = pr[(size_t) s * P];
+        if (ms == -INFINITY) continue;
+        const float f = expf(ms - M);
+        L += pr[(size_t) s * P + 1] * f;
+        A += pr[(size_t) s * P + 2 + d] * f;
+    }
+    out[(int64_t) t * os + (size_t) h * D + d] = A / L;
 }
 
 }  // namespace strata::kernels::w12
