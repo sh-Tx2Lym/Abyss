@@ -1,5 +1,6 @@
 // src/kernels/cuda/head_prep_rows.cu - see include/strata/kernels/head_prep_rows.hpp.
 #include "strata/kernels/head_prep_rows.hpp"
+#include "strata/kernels/kv8_rows.cuh"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -61,8 +62,10 @@ __global__ void __launch_bounds__(HD) head_prep_rows_kernel(Rows r) {
     const float* w = kind == 0 ? r.q_norm : kind == 1 ? r.k_norm : r.v_norm;
     const float y = w != nullptr ? x * inv * w[d] : x * inv;
     const size_t row = ((size_t) ((r.p0 + t) % r.ring) * r.n_kv + h) * HD;
+    const size_t row8 = ((size_t) ((r.p0 + t) % r.ring) * r.n_kv + h) * kv8::row_bytes(HD);
     if (kind == 2) {
-        r.vc[row + d] = __half_as_ushort(__float2half(y));
+        if (r.kv == 2) kv8::kv8_put<HD>(reinterpret_cast<uint8_t*>(r.vc) + row8, d, y);   // (a block is one kind: every lane)
+        else r.vc[row + d] = __half_as_ushort(__float2half(y));
         return;
     }
     sv[d] = y;
@@ -72,6 +75,8 @@ __global__ void __launch_bounds__(HD) head_prep_rows_kernel(Rows r) {
     const float o = d < H2 ? y * c.x - sv[d + H2] * c.y : y * c.x + sv[d - H2] * c.y;
     if (kind == 0)
         r.q_out[(int64_t) t * r.qos + (size_t) h * HD + d] = o;
+    else if (r.kv == 2)
+        kv8::kv8_put<HD>(reinterpret_cast<uint8_t*>(r.kc) + row8, d, o);
     else
         r.kc[row + d] = __half_as_ushort(__float2half(o));
 }

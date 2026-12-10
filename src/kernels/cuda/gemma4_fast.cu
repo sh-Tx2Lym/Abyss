@@ -3,6 +3,7 @@
 #if defined(__HIPCC__) || defined(STRATA_USE_HIP)
 #include "strata/kernels/gqa_prompt_w12.cuh"
 #endif
+#include "strata/kernels/kv8_rows.cuh"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -219,15 +220,24 @@ __global__ void __launch_bounds__(kNormThreads) norm_kernel(const float* x, int6
 // chunk's new rows (FP16 [t][n_kv][HD], written there by the head prep), older ones from the cache (row j % ring) - a
 // window layer's ring keeps exactly the window, so its new rows go into it only after this; a full layer's rows are
 // in its cache already (new_from past every position)
-template <int HD>
+// K8: the cache's rows int8 (kv8_rows.cuh; the new rows stay FP16), decoded to FP16 a 16-byte piece at a time
+template <int HD, bool K8 = false>
 struct RingNewKv {
     const uint16_t *kr, *vr, *kn, *vn;
     int64_t p0;   // (new_from)
     int ring, n_kv, kvh;
     __device__ __forceinline__ uint4 row8(const uint16_t* ring_c, const uint16_t* new_c, int j, int c) const {
-        const uint16_t* r = j >= p0 ? new_c + ((size_t) (j - p0) * n_kv + kvh) * HD
-                                    : ring_c + ((size_t) (j % ring) * n_kv + kvh) * HD;
-        return *reinterpret_cast<const uint4*>(r + c * 8);
+        if (j >= p0) return *reinterpret_cast<const uint4*>(new_c + ((size_t) (j - p0) * n_kv + kvh) * HD + c * 8);
+        if constexpr (K8) {
+            const uint8_t* b = reinterpret_cast<const uint8_t*>(ring_c) +
+                               ((size_t) (j % ring) * n_kv + kvh) * strata::kernels::kv8::row_bytes(HD);
+            uint2 w;
+            __half s;
+            strata::kernels::kv8::kv8_piece<HD>(b, c, w, s);
+            return strata::kernels::kv8::kv8_h8(w, s);
+        } else {
+            return *reinterpret_cast<const uint4*>(ring_c + ((size_t) (j % ring) * n_kv + kvh) * HD + c * 8);
+        }
     }
     __device__ __forceinline__ uint4 k8(int j, int c) const { return row8(kr, kn, j, c); }
     __device__ __forceinline__ uint4 v8(int j, int c) const { return row8(vr, vn, j, c); }
@@ -243,17 +253,17 @@ __global__ void __launch_bounds__(G * MT * 32) prompt_attn_kernel(strata::kernel
     k.kvh = (int) blockIdx.y;
     w12::gqa_prompt_d<HD, BK, G, MT, RingNewKv<HD>, w12::GpNoBias, false, false>(a, k, w12::GpNoBias{}, sK, sV);
 }
-template <int HD, int G, int MT>
-__global__ void __launch_bounds__(2 * G * MT * 32) prompt_attn_ds_kernel(strata::kernels::w12::GpArgs a, RingNewKv<HD> kv) {
+template <int HD, int G, int MT, bool K8 = false>
+__global__ void __launch_bounds__(2 * G * MT * 32) prompt_attn_ds_kernel(strata::kernels::w12::GpArgs a, RingNewKv<HD, K8> kv) {
     namespace w12 = strata::kernels::w12;
     constexpr int BK = 16;
     using Sh = w12::GpShape<HD, BK>;
     __shared__ __align__(16) _Float16 sK[BK * Sh::kKs];
     __shared__ __align__(16) _Float16 sV[HD * Sh::kVs];
     __shared__ __align__(16) float sX[2 * G * MT * (BK / 16) * 256];
-    RingNewKv<HD> k = kv;
+    RingNewKv<HD, K8> k = kv;
     k.kvh = (int) blockIdx.y;
-    w12::gqa_prompt_dsplit<HD, BK, G, MT, RingNewKv<HD>, w12::GpNoBias, false>(a, k, w12::GpNoBias{}, sK, sV, sX);
+    w12::gqa_prompt_dsplit<HD, BK, G, MT, RingNewKv<HD, K8>, w12::GpNoBias, false>(a, k, w12::GpNoBias{}, sK, sV, sX);
 }
 // the new rows into the ring (the last `ring` of them: earlier ones would be overwritten anyway)
 __global__ void ring_put_kernel(const uint16_t* __restrict__ kn, const uint16_t* __restrict__ vn, int64_t p0, int T,
@@ -351,8 +361,9 @@ int prompt_attn_rows(int hd, int n_head, int n_kv) {
 
 bool prompt_attn(const float* q, const uint16_t* k_ring, const uint16_t* v_ring, int ring, const uint16_t* k_new,
                  const uint16_t* v_new, int64_t new_from, int64_t p0, int T, int n_head, int n_kv, int hd, int window,
-                 float scale, float* part, int max_splits, int ncu, float* out, cudaStream_t s) {
+                 float scale, float* part, int max_splits, int ncu, float* out, cudaStream_t s, int kv) {
 #if defined(__HIPCC__) || defined(STRATA_USE_HIP)
+    if (kv == 2 && hd != 512) return false;   // (int8 rows: the full layers' caches only)
     namespace w12 = strata::kernels::w12;
     if (T <= 0) return true;
     const int G = n_kv > 0 ? n_head / n_kv : 0;
@@ -376,13 +387,22 @@ bool prompt_attn(const float* q, const uint16_t* k_ring, const uint16_t* v_ring,
             case 8: prompt_attn_kernel<256, 8, 1><<<grid, 8 * 1 * 32, 0, s>>>(a, kv); break;
             default: return false;
         }
+    } else if (kv == 2) {
+        const RingNewKv<512, true> k8{k_ring, v_ring, k_new, v_new, new_from, ring, n_kv, 0};
+        switch (G) {
+            case 1: prompt_attn_ds_kernel<512, 1, 8, true><<<grid, 2 * 1 * 8 * 32, 0, s>>>(a, k8); break;
+            case 2: prompt_attn_ds_kernel<512, 2, 4, true><<<grid, 2 * 2 * 4 * 32, 0, s>>>(a, k8); break;
+            case 4: prompt_attn_ds_kernel<512, 4, 2, true><<<grid, 2 * 4 * 2 * 32, 0, s>>>(a, k8); break;
+            case 8: prompt_attn_ds_kernel<512, 8, 1, true><<<grid, 2 * 8 * 1 * 32, 0, s>>>(a, k8); break;
+            default: return false;
+        }
     } else {
-        const RingNewKv<512> kv{k_ring, v_ring, k_new, v_new, new_from, ring, n_kv, 0};
+        const RingNewKv<512> k16{k_ring, v_ring, k_new, v_new, new_from, ring, n_kv, 0};
         switch (G) {   // (MT 8 / G: 16 waves a block)
-            case 1: prompt_attn_ds_kernel<512, 1, 8><<<grid, 2 * 1 * 8 * 32, 0, s>>>(a, kv); break;
-            case 2: prompt_attn_ds_kernel<512, 2, 4><<<grid, 2 * 2 * 4 * 32, 0, s>>>(a, kv); break;
-            case 4: prompt_attn_ds_kernel<512, 4, 2><<<grid, 2 * 4 * 2 * 32, 0, s>>>(a, kv); break;
-            case 8: prompt_attn_ds_kernel<512, 8, 1><<<grid, 2 * 8 * 1 * 32, 0, s>>>(a, kv); break;
+            case 1: prompt_attn_ds_kernel<512, 1, 8><<<grid, 2 * 1 * 8 * 32, 0, s>>>(a, k16); break;
+            case 2: prompt_attn_ds_kernel<512, 2, 4><<<grid, 2 * 2 * 4 * 32, 0, s>>>(a, k16); break;
+            case 4: prompt_attn_ds_kernel<512, 4, 2><<<grid, 2 * 4 * 2 * 32, 0, s>>>(a, k16); break;
+            case 8: prompt_attn_ds_kernel<512, 8, 1><<<grid, 2 * 8 * 1 * 32, 0, s>>>(a, k16); break;
             default: return false;
         }
     }
@@ -400,6 +420,7 @@ bool prompt_attn(const float* q, const uint16_t* k_ring, const uint16_t* v_ring,
 #else
     (void) q, (void) k_ring, (void) v_ring, (void) ring, (void) k_new, (void) v_new, (void) new_from, (void) p0, (void) T, (void) n_head;
     (void) n_kv, (void) hd, (void) window, (void) scale, (void) part, (void) max_splits, (void) ncu, (void) out, (void) s;
+    (void) kv;
     return false;
 #endif
 }

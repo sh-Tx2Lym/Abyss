@@ -41,6 +41,7 @@ struct Rows {
     uint16_t* vc;
     float* q_out;           // [T][qos]
     int64_t qos;
+    int kv = 0;             // the cache rows: 0 FP16 [ring][n_kv][hd], 2 int8 (kv8_rows.cuh: [ring][n_kv] rows of hd + hd / 16 bytes)
 };
 
 /// The head prep of r's T rows (false: hd not served or a launch failed - also counted in launch_errors)

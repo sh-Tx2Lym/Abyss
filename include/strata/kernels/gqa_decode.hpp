@@ -30,6 +30,7 @@ struct Args {
     float* part;            // gqa_decode_part_floats(n_head, hd, max_splits)
     int max_splits;
     float* out;             // [n_head][hd]
+    int kv = 0;             // the cache rows: 0 FP16, 2 int8 (kv8_rows.cuh: hd + hd / 16 bytes a row)
 };
 
 /// The part rows' floats for up to max_splits splits

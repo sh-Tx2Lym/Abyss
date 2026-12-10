@@ -33,6 +33,7 @@
 #include "strata/kernels/glm_fast.hpp"
 #include "strata/kernels/head_prep_rows.hpp"
 #include "strata/kernels/gqa_decode.hpp"
+#include "strata/kernels/kv8_rows.cuh"
 #include "strata/kernels/dequant_bf16.hpp"
 #include "strata/kernels/glm_batch.hpp"
 
@@ -73,6 +74,7 @@ struct Gem4 {
     size_t att_floats = 0;
     float* dpart = nullptr;   // (the decode attention's split rows: the part gqad::attend, A40)
     int dmax = 0;
+    int kv = 0;   // --kv int8 (STRATA_GLM_KV_Q35=2, A40): the full layers' caches int8 (kv8_rows.cuh), the rings FP16
 };
 
 namespace {
@@ -177,11 +179,23 @@ bool Glm5Model::gem4_alloc(std::string& err) {
     const int H = g.n_head, HDm = std::max(g.head_dim, g.gem_hd_swa);
     const int KVm = std::max(g.attn_head_kv * g.head_dim, g.gem_kv_swa * g.gem_hd_swa);
     G.att_floats = std::max(gk::attend_floats(H, g.head_dim, ctx), gk::attend_floats(H, g.gem_hd_swa, std::min<int64_t>(ctx, g.n_swa)));
+    // --kv int8 (STRATA_GLM_KV_Q35=2): the full layers' rows int8 (hd + hd / 16 bytes against FP16's 2 hd); the window
+    // layers' rings (25 x 1024 rows) stay FP16.  The other --kv formats are not served here
+    {
+        const char* kv = getenv("STRATA_GLM_KV_Q35");
+        const int want = kv != nullptr ? std::max(0, std::min(3, std::atoi(kv))) : 0;
+        G.kv = want == 2 ? 2 : 0;
+        if (want != 0 && want != 2)
+            std::fprintf(stderr, "gemma4: --kv %s is not supported (int8 is) - the KV caches stay FP16\n", want == 1 ? "q4_0" : "k8v4");
+    }
+    const auto row_b = [&](int il) {
+        const auto& L = G.l[(size_t) il];
+        return (size_t) L.kv * (G.kv == 2 && !g.gem_is_swa(il) ? (size_t) strata::kernels::kv8::row_bytes(L.hd) : (size_t) L.hd * 2);
+    };
     size_t cache = 0;
     for (int il = 0; il < g.n_layers; ++il) {
-        const auto& L = G.l[(size_t) il];
         const size_t rows = (size_t) (g.gem_is_swa(il) ? std::min<int64_t>(ctx, g.n_swa) : ctx);
-        cache += 2 * al(rows * (size_t) L.kv * L.hd * 2);
+        cache += 2 * al(rows * row_b(il));
     }
     const size_t E = (size_t) g.n_embd;
     // the part gqad::attend's split rows: a split takes up to 256 keys, and short contexts split up to 2 x the
@@ -211,8 +225,9 @@ bool Glm5Model::gem4_alloc(std::string& err) {
         auto& Ly = F->L[(size_t) il];
         const auto& L = G.l[(size_t) il];
         Ly.lag_ring = (int) (g.gem_is_swa(il) ? std::min<int64_t>(ctx, g.n_swa) : ctx);
-        Ly.kc = (uint16_t*) take((size_t) Ly.lag_ring * L.kv * L.hd * 2);
-        Ly.vc = (uint16_t*) take((size_t) Ly.lag_ring * L.kv * L.hd * 2);
+        (void) L;
+        Ly.kc = (uint16_t*) take((size_t) Ly.lag_ring * row_b(il));   // (int8 rows: bytes behind the uint16_t pointer)
+        Ly.vc = (uint16_t*) take((size_t) Ly.lag_ring * row_b(il));
     }
     G.qraw = (float*) take((size_t) H * HDm * 4);
     G.qr = (float*) take((size_t) H * HDm * 4);
@@ -252,10 +267,10 @@ bool Glm5Model::gem4_alloc(std::string& err) {
         int n_swa_l = 0;
         for (int il = 0; il < g.n_layers; ++il) n_swa_l += g.gem_is_swa(il);
         std::fprintf(stderr, "gemma4: CUDA%d %d window layers (%d KV heads x %d, rings of %lld rows), %d full layers (%d KV "
-                             "heads x %d, %d of %d RoPE pairs turning) - KV caches %.2f GB for %lld tokens\n",
+                             "heads x %d, %d of %d RoPE pairs turning) - KV caches %.2f GB for %lld tokens%s\n",
                      dev_, n_swa_l, g.gem_kv_swa, g.gem_hd_swa, (long long) std::min<int64_t>(ctx, g.n_swa),
                      g.n_layers - n_swa_l, g.attn_head_kv, g.head_dim, turning, np, (double) cache / 1073741824.0,
-                     (long long) ctx);
+                     (long long) ctx, G.kv == 2 ? " (--kv int8: the full layers' caches int8, the rings FP16)" : "");
     }
     q35_kv_b_ = cache;
     q35_kv8_b_ = 0;
@@ -312,15 +327,20 @@ bool Glm5Model::fast_gem4_layers(int64_t p, std::string& err) {
         if (il == (swa ? G.first_swa : G.first)) hp::rope_rows(swa ? G.freq_swa : G.freq, HD / 2, p, 1, cs, s);
         // (the part's one row: the ring row p % lag_ring - a full layer's ring is the context)
         const hp::Rows hr{G.qraw, 0, G.kraw, 0, L.v_is_k ? G.kraw : G.vraw, 0, Ly.q_norm, Ly.k_norm, nullptr, g.norm_eps,
-                          H, KV, HD, cs, p, 1, Ly.lag_ring, Ly.kc, Ly.vc, G.qr, 0};
+                          H, KV, HD, cs, p, 1, Ly.lag_ring, Ly.kc, Ly.vc, G.qr, 0, swa ? 0 : G.kv};
         if (!hp::head_prep_rows(hr, s)) { err = "gemma4: the head prep"; return false; }
         // the attention: the part gqad::attend (flash-decode: the G heads share the K / V rows, two launches); the
         // positions p - n_swa + 1 .. p of a window layer (its ring holds them).  STRATA_GEM4_ATTEND_OLD=1: gemma4_fast's
         // attend (score / softmax / pv / combine) as before A40
         static const bool att_old = [] { const char* v = getenv("STRATA_GEM4_ATTEND_OLD"); return v != nullptr && std::atoi(v) != 0; }();
         const strata::kernels::gqad::Args da{G.qr, Ly.kc, Ly.vc, (int64_t) Ly.lag_ring, H, KV, HD, p, swa ? (int) g.n_swa : 0,
-                                             1.0f, G.dpart, G.dmax, G.ao};
-        if (att_old || !strata::kernels::gqad::attend(da, gem_cus_decode(), s)) {
+                                             1.0f, G.dpart, G.dmax, G.ao, swa ? 0 : G.kv};
+        // (the old attend reads FP16 rows only: not with --kv int8's full layers)
+        if (!(att_old && da.kv == 0) && !strata::kernels::gqad::attend(da, gem_cus_decode(), s)) {
+            if (da.kv != 0) { err = "gemma4: the int8 cache's attention"; return false; }
+            const int64_t n = swa ? std::min<int64_t>(p + 1, Ly.lag_ring) : p + 1;
+            gk::attend(G.qr, Ly.kc, Ly.vc, n, H, KV, HD, 1.0f, G.att, G.ao, s);
+        } else if (att_old && da.kv == 0) {
             const int64_t n = swa ? std::min<int64_t>(p + 1, Ly.lag_ring) : p + 1;
             gk::attend(G.qr, Ly.kc, Ly.vc, n, H, KV, HD, 1.0f, G.att, G.ao, s);
         }
@@ -527,11 +547,14 @@ bool Glm5Model::gem4_prompt_mixer(int il, int64_t p0, int tn, const uint16_t* x1
         // a full layer: its rows straight into the cache (the context), then the attention over the cache (the part
         // w12::gqa_prompt_dsplit at head dim 512); STRATA_GEM4_FULL_ROWS=1: the token path's attend a row (the check)
         const hp::Rows hr{B.q, QD, B.k, KVD, vsrc, KVD, Ly.q_norm, Ly.k_norm, nullptr, g.norm_eps, H, KV, HD, B.cs, p0, tn,
-                          (int64_t) Ly.lag_ring, Ly.kc, Ly.vc, B.qr, QD};
+                          (int64_t) Ly.lag_ring, Ly.kc, Ly.vc, B.qr, QD, G.kv};
         if (!hp::head_prep_rows(hr, s)) { err = "gemma4: the prompt head prep"; return false; }
         static const bool rows_env = [] { const char* v = getenv("STRATA_GEM4_FULL_ROWS"); return v != nullptr && std::atoi(v) != 0; }();
-        if (rows_env || !gk::prompt_attn(B.qr, Ly.kc, Ly.vc, Ly.lag_ring, nullptr, nullptr, INT64_MAX, p0, tn, H, KV, HD, 0,
-                                         1.0f, B.part, gem_splits(tn, HD, H, KV), gem_cus(), B.ao, s))
+        const bool done = !(rows_env && G.kv == 0) &&
+                          gk::prompt_attn(B.qr, Ly.kc, Ly.vc, Ly.lag_ring, nullptr, nullptr, INT64_MAX, p0, tn, H, KV, HD, 0,
+                                          1.0f, B.part, gem_splits(tn, HD, H, KV), gem_cus(), B.ao, s, G.kv);
+        if (!done && G.kv != 0) { err = "gemma4: the int8 cache's prompt attention"; return false; }
+        if (!done)
             for (int t = 0; t < tn; ++t)
                 gk::attend(B.qr + (size_t) t * QD, Ly.kc, Ly.vc, p0 + t + 1, H, KV, HD, 1.0f, G.att, B.ao + (size_t) t * QD, s);
     }

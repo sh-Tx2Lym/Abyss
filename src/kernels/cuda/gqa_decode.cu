@@ -1,5 +1,6 @@
 // src/kernels/cuda/gqa_decode.cu - see include/strata/kernels/gqa_decode.hpp.
 #include "strata/kernels/gqa_decode.hpp"
+#include "strata/kernels/kv8_rows.cuh"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -45,7 +46,21 @@ __device__ __forceinline__ void h8_to_f(const uint4& u, float* f) {
 }
 
 // grid (n_kv, splits), kThreads threads; split s: positions lo + s * per .. + per - 1 (to p)
-template <int HD, int G>
+// (K8: int8 rows - a 16-byte piece of the FP16 row is 8 codes and their group's scale)
+template <int HD, int G, bool K8>
+__device__ __forceinline__ void piece_f8(const uint16_t* c, int64_t row, int n_kv, int kvh, int pc, float* f) {
+    if constexpr (K8) {
+        const uint8_t* b = reinterpret_cast<const uint8_t*>(c) + ((size_t) row * n_kv + kvh) * kv8::row_bytes(HD);
+        uint2 w;
+        __half s;
+        kv8::kv8_piece<HD>(b, pc, w, s);
+        kv8::kv8_f8(w, s, f);
+    } else {
+        h8_to_f(reinterpret_cast<const uint4*>(c + ((size_t) row * n_kv + kvh) * HD)[pc], f);
+    }
+}
+
+template <int HD, int G, bool K8>
 __global__ void __launch_bounds__(kThreads) decode_kernel(Args a, int64_t lo, int per, int nsplit) {
     __shared__ __align__(16) float sq[G * HD];
     __shared__ float sp[G * kMaxSplitKeys];
@@ -64,14 +79,14 @@ __global__ void __launch_bounds__(kThreads) decode_kernel(Args a, int64_t lo, in
         for (int k0 = 0; k0 < nk; k0 += kThreads / TK) {
             const int k = k0 + kq;
             const int kk = k < nk ? k : nk - 1;   // (past the split: a valid row, not written)
-            const uint4* kr = reinterpret_cast<const uint4*>(a.kc + ((size_t) ((j0 + kk) % a.ring) * a.n_kv + kvh) * HD);
+            const int64_t krow = (j0 + kk) % a.ring;
             float acc[G];
 #pragma unroll
             for (int g = 0; g < G; ++g) acc[g] = 0.0f;
 #pragma unroll 2   // (all CK at once spilled at G 8: 1196 bytes a lane)
             for (int c = 0; c < CK; ++c) {
                 float kf[8];
-                h8_to_f(kr[c * TK + sub], kf);
+                piece_f8<HD, G, K8>(a.kc, krow, a.n_kv, kvh, c * TK + sub, kf);
 #pragma unroll
                 for (int g = 0; g < G; ++g) {
                     const float* qg = sq + g * HD + 8 * (c * TK + sub);
@@ -122,19 +137,17 @@ __global__ void __launch_bounds__(kThreads) decode_kernel(Args a, int64_t lo, in
         for (int e = 0; e < 8; ++e) acc[g][e] = 0.0f;
     constexpr int UK = 4;   // (keys a step: their V pieces loaded before any is used - the loads in flight together)
     for (int k0 = kg; k0 < nk; k0 += UK * KG) {
-        uint4 u[UK];
+        float vfs[UK][8];
 #pragma unroll
         for (int x = 0; x < UK; ++x) {
             const int k = k0 + x * KG;
-            u[x] = k < nk ? reinterpret_cast<const uint4*>(a.vc + ((size_t) ((j0 + k) % a.ring) * a.n_kv + kvh) * HD)[c8]
-                          : make_uint4(0u, 0u, 0u, 0u);
+            if (k < nk) piece_f8<HD, G, K8>(a.vc, (j0 + k) % a.ring, a.n_kv, kvh, c8, vfs[x]);
         }
 #pragma unroll
         for (int x = 0; x < UK; ++x) {
             const int k = k0 + x * KG;
             if (k >= nk) break;
-            float vf[8];
-            h8_to_f(u[x], vf);
+            const float* vf = vfs[x];
 #pragma unroll
             for (int g = 0; g < G; ++g) {
                 const float pk = sp[g * kMaxSplitKeys + k];
@@ -205,7 +218,8 @@ bool launch(const Args& a, int64_t lo, int per, int ns, cudaStream_t s) {
         (void) a, (void) lo, (void) per, (void) ns, (void) s;
         return false;
     } else {
-        decode_kernel<HD, G><<<dim3((unsigned) a.n_kv, (unsigned) ns), kThreads, 0, s>>>(a, lo, per, ns);
+        if (a.kv == 2) decode_kernel<HD, G, true><<<dim3((unsigned) a.n_kv, (unsigned) ns), kThreads, 0, s>>>(a, lo, per, ns);
+        else decode_kernel<HD, G, false><<<dim3((unsigned) a.n_kv, (unsigned) ns), kThreads, 0, s>>>(a, lo, per, ns);
         return true;
     }
 }
