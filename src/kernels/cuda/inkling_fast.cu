@@ -654,6 +654,24 @@ __global__ void __launch_bounds__(kAttnWarps * 32) attn_part_kernel(
         if (w0 < k1) {
             const int64_t j = w0 + lane;
             const bool ok = j < k1;
+            const int nkk = (int) (k1 - w0 < 32 ? k1 - w0 : 32);
+            const int64_t r0 = w0 % ring;
+            // (int8: the 32 keys' value codes and scales asked for before the logits, so their loads run under the
+            // key side's products and the softmax instead of after them - the same sums in the same order; A27,
+            // the decode at 230K read its caches at ~229 GB/s)
+            // (a full 32 only, every load unconditional: the old guarded loop and its early break put the array
+            // in scratch - 272 bytes a lane; a short tile reads its rows one at a time below)
+            uint2 vr8[KF == 2 ? 32 : 1];
+            if (KF == 2 && nkk == 32) {
+#pragma unroll
+                for (int kk = 0; kk < 32; ++kk) {
+                    int64_t rr = r0 + kk;
+                    if (rr >= ring) rr -= ring;
+                    const uint8_t* b8 = kv8_row(vc, (size_t) rr, Hkv, kvh);
+                    vr8[kk].x = reinterpret_cast<const uint32_t*>(b8 + 8)[lane];
+                    vr8[kk].y = reinterpret_cast<const uint16_t*>(b8)[lane >> 3];
+                }
+            }
             float lg[kG];
 #pragma unroll
             for (int g = 0; g < kG; ++g) lg[g] = 0.0f;
@@ -718,39 +736,35 @@ __global__ void __launch_bounds__(kAttnWarps * 32) attn_part_kernel(
                 for (int c = 0; c < 4; ++c) acc[g][c] *= cf;
                 m[g] = mn;
             }
-            const int nkk = (int) (k1 - w0 < 32 ? k1 - w0 : 32);
             // (the 32 keys' value rows loaded at once, then added in key order: the same sums as a row at a time;
             // a row at a time waited on each load - the decode's attention was latency-bound)
-            const int64_t r0 = w0 % ring;
             const size_t hoff = (size_t) kvh * kD + (size_t) lane * 4, rstride = (size_t) Hkv * kD;
-            if (KF == 2) {   // (int8: a lane's 4 codes of a value row and its group's scale)
-                uint2 vr[32];
+            // (int8: a lane's 4 codes of a value row and its group's scale, key kk's weight from lane kk)
+            const auto v8_add = [&](uint2 w, int kk) {
+                const float sc = __half2float(__ushort_as_half((unsigned short) w.y));
+                float c4[4];
+                kv8_f4(w.x, c4);
+                const float v0 = c4[0] * sc, v1 = c4[1] * sc, v2 = c4[2] * sc, v3 = c4[3] * sc;
 #pragma unroll
-                for (int kk = 0; kk < 32; ++kk) {
+                for (int g = 0; g < kG; ++g) {
+                    if (g >= G) break;
+                    const float pk = __shfl_sync(0xffffffffu, pj[g], kk);
+                    acc[g][0] += pk * v0;
+                    acc[g][1] += pk * v1;
+                    acc[g][2] += pk * v2;
+                    acc[g][3] += pk * v3;
+                }
+            };
+            if (KF == 2 && nkk == 32) {   // (loaded above)
+#pragma unroll
+                for (int kk = 0; kk < 32; ++kk) v8_add(vr8[kk], kk);
+            } else if (KF == 2) {
+                for (int kk = 0; kk < nkk; ++kk) {
                     int64_t rr = r0 + kk;
                     if (rr >= ring) rr -= ring;
-                    if (kk < nkk) {
-                        const uint8_t* b8 = kv8_row(vc, (size_t) rr, Hkv, kvh);
-                        vr[kk].x = reinterpret_cast<const uint32_t*>(b8 + 8)[lane];
-                        vr[kk].y = reinterpret_cast<const uint16_t*>(b8)[lane >> 3];
-                    }
-                }
-#pragma unroll
-                for (int kk = 0; kk < 32; ++kk) {
-                    if (kk >= nkk) break;
-                    const float sc = __half2float(__ushort_as_half((unsigned short) vr[kk].y));
-                    float c4[4];
-                    kv8_f4(vr[kk].x, c4);
-                    const float v0 = c4[0] * sc, v1 = c4[1] * sc, v2 = c4[2] * sc, v3 = c4[3] * sc;
-#pragma unroll
-                    for (int g = 0; g < kG; ++g) {
-                        if (g >= G) break;
-                        const float pk = __shfl_sync(0xffffffffu, pj[g], kk);
-                        acc[g][0] += pk * v0;
-                        acc[g][1] += pk * v1;
-                        acc[g][2] += pk * v2;
-                        acc[g][3] += pk * v3;
-                    }
+                    const uint8_t* b8 = kv8_row(vc, (size_t) rr, Hkv, kvh);
+                    v8_add(make_uint2(reinterpret_cast<const uint32_t*>(b8 + 8)[lane],
+                                      reinterpret_cast<const uint16_t*>(b8)[lane >> 3]), kk);
                 }
             } else if (nkk == 32) {
                 uint2 vr[32];
