@@ -85,9 +85,11 @@ __device__ __forceinline__ void gqa_prompt(const GpArgs& a, const Kv& kv, Bias b
         }
     }
     bias.init(tc, h);
-    f8 o[8];
+    f8 o[8], ol[QS ? 8 : 1];   // (QS: ol, P's remainders' products x 2^11)
 #pragma unroll
     for (int db = 0; db < 8; ++db) o[db] = zero8();
+#pragma unroll
+    for (int db = 0; db < (QS ? 8 : 1); ++db) ol[db] = zero8();
     float m = -INFINITY, l = 0.0f;
     for (int it = i0; it < i1; ++it) {
         const int j0 = lo + it * kGpBK, j1 = j0 + kGpBK - 1;
@@ -143,17 +145,24 @@ __device__ __forceinline__ void gqa_prompt(const GpArgs& a, const Kv& kv, Bias b
         x = fmaxf(x, __shfl_xor_sync(0xffffffffu, x, 16));
         const float nm = fmaxf(m, x);
         const float u = nm == -INFINITY ? 0.0f : nm;
-        const float f = __expf(m - u);
+        const float f = QS ? expf(m - u) : __expf(m - u);   // (QS: the accurate exp, as attn_part_kernel)
         m = nm;
-        h8 p[4];
+        // QS: P as FP16 + its remainder too (a second P V), the row's sum of the F32 weights - about F32 throughout
+        h8 p[4], pl[QS ? 4 : 1];
         float ls = 0.0f;
 #pragma unroll
         for (int kb = 0; kb < 4; ++kb)
 #pragma unroll
             for (int i = 0; i < 8; ++i) {
-                const _Float16 e = (_Float16) __expf(s[kb][i] - u);
+                const float ef = QS ? expf(s[kb][i] - u) : __expf(s[kb][i] - u);
+                const _Float16 e = (_Float16) ef;
                 p[kb][i] = e;
-                ls += (float) e;   // (the sums of the FP16 weights P V multiplies)
+                if (QS) {
+                    pl[kb][i] = (_Float16) ((ef - (float) e) * 2048.0f);
+                    ls += ef;
+                } else {
+                    ls += (float) e;   // (the sums of the FP16 weights P V multiplies)
+                }
             }
         l = l * f + ls;
 #pragma unroll
@@ -162,9 +171,17 @@ __device__ __forceinline__ void gqa_prompt(const GpArgs& a, const Kv& kv, Bias b
             const _Float16* vr = sV + (16 * db + n) * kGpVs + 8 * hi;
 #pragma unroll
             for (int kb = 0; kb < 4; ++kb) o[db] = mma(*reinterpret_cast<const h8*>(vr + 16 * kb), p[kb], o[db]);
+            if (QS) {
+                ol[db] *= f;
+#pragma unroll
+                for (int kb = 0; kb < 4; ++kb) ol[db] = mma(*reinterpret_cast<const h8*>(vr + 16 * kb), pl[kb], ol[db]);
+            }
         }
     }
     l += __shfl_xor_sync(0xffffffffu, l, 16);
+    if (QS)
+#pragma unroll
+        for (int db = 0; db < 8; ++db) o[db] += ol[db] * (1.0f / 2048.0f);
     if (!wact || t > tl) return;
     if (nsplit == 1) {
         const float sk = a.sink[(int64_t) t * a.ss + h];

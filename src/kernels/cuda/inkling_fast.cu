@@ -2991,7 +2991,7 @@ static int w12_cus() {
 #endif
 
 #if defined(STRATA_INK_W12)
-// STRATA_INK_W12_QSPLIT=1: q as FP16 + remainder (S on two WMMAs: about F32's q; the precision check)
+// STRATA_INK_W12_QSPLIT=1: q and P as FP16 + remainder (two WMMAs each: about F32 throughout; the precision check)
 static bool w12_qsplit() {
     static const bool v = getenv("STRATA_INK_W12_QSPLIT") != nullptr && std::atoi(getenv("STRATA_INK_W12_QSPLIT")) != 0;
     return v;
