@@ -20,7 +20,14 @@ constexpr int kMaxStates = 9;     // a mix's states at most (the earlier blocks 
                                   // head mixes its 8 blocks (48 layers / 6) and the stream; the Mini's loop at most 8)
 constexpr int kTokMaxEmbd = 5120; // the fused token / window kernels' n_embd at most (1024 threads x 5 elements; the
                                   // Small's 4,608 - the Mini's 2,304)
-constexpr int kMaxSplits = 64;    // a row's attention keys over up to this many blocks
+// a row's attention keys over up to this many blocks (the token path's and the verify window's; the prompt path has
+// its own).  HIP 32: fewer, longer splits read the caches faster there - Inkling 2 Mini's decode attention on an
+// RX 9070 XT (--kv int8) at 230K 14.7 ms a token with 64, 10.6 with 32, 12.5 with 16, 18.6 with 128 (A27)
+#if defined(STRATA_USE_HIP)
+constexpr int kMaxSplits = 32;
+#else
+constexpr int kMaxSplits = 64;
+#endif
 
 /// `kv` (--kv int8 on Inkling, the full layers' caches only - a window layer's ring stays FP16): a cache's format, 0
 /// FP16 ([ring][n_head_kv][128] halves), 2 int8 ([ring][n_head_kv] rows of kRow8 bytes: the 4 FP16 scales of 4 groups
