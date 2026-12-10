@@ -325,6 +325,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/kernels/cuda/ds32_fast.cu
                           src/kernels/cuda/gemma4_fast.cu
                           src/kernels/cuda/head_prep_rows.cu
+                          src/kernels/cuda/gqa_decode.cu
                           src/kernels/cuda/memt.cu
                           src/kernels/cuda/prompt_flash_attn.cu
                           src/kernels/cuda/exl3.cu
@@ -643,6 +644,10 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
       set_source_files_properties(tests/hip/gqa_prompt_w12_bench.cpp PROPERTIES LANGUAGE HIP)
       target_include_directories(hip_gqa_prompt_w12_bench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
       target_link_libraries(hip_gqa_prompt_w12_bench PRIVATE strata_hip_runtime)
+    endif()
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/hip/gqa_decode_bench.cpp")   # A40: not a ctest (a bench)
+      add_executable(hip_gqa_decode_bench tests/hip/gqa_decode_bench.cpp)
+      target_link_libraries(hip_gqa_decode_bench PRIVATE strata_kernels strata_hip_runtime)
     endif()
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/hip/native_qsa_score.cpp")
       add_executable(hip_native_qsa_score tests/hip/native_qsa_score.cpp)

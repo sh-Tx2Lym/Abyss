@@ -32,6 +32,7 @@
 #include "strata/kernels/gemma4_fast.hpp"
 #include "strata/kernels/glm_fast.hpp"
 #include "strata/kernels/head_prep_rows.hpp"
+#include "strata/kernels/gqa_decode.hpp"
 #include "strata/kernels/dequant_bf16.hpp"
 #include "strata/kernels/glm_batch.hpp"
 
@@ -70,6 +71,8 @@ struct Gem4 {
     float2 *cs = nullptr, *cs_swa = nullptr;
     int first = -1, first_swa = -1;   // the token's first layer of each kind (writes its RoPE table)
     size_t att_floats = 0;
+    float* dpart = nullptr;   // (the decode attention's split rows: the part gqad::attend, A40)
+    int dmax = 0;
 };
 
 namespace {
@@ -88,6 +91,14 @@ void gem_dump(cudaStream_t s, const char* name, int il, const float* dev, int64_
     }
 }
 size_t al(size_t b) { return (b + 255u) & ~(size_t) 255u; }
+int gem_cus_decode() {
+    static const int n = [] {
+        int dev = 0, v = 0;
+        cudaGetDevice(&dev);
+        return cudaDeviceGetAttribute(&v, cudaDevAttrMultiProcessorCount, dev) == cudaSuccess ? v : 0;
+    }();
+    return n;
+}
 }  // namespace
 
 void Glm5Model::gem4_bind(int il, std::string& missing) {
@@ -173,7 +184,11 @@ bool Glm5Model::gem4_alloc(std::string& err) {
         cache += 2 * al(rows * (size_t) L.kv * L.hd * 2);
     }
     const size_t E = (size_t) g.n_embd;
-    size_t bytes = cache + al((size_t) H * HDm * 4) * 3 + al((size_t) KVm * 4) * 2 + al((size_t) H * HDm / 32 * 36) +
+    // the part gqad::attend's split rows: a split takes up to 256 keys, and short contexts split up to 2 x the
+    // device's compute units / the KV heads (128 covers 64 of them at one KV head)
+    G.dmax = (int) ((ctx + 255) / 256) + 128;
+    const size_t dpart = strata::kernels::gqad::part_floats(H, HDm, G.dmax);
+    size_t bytes = al(dpart * 4) + cache + al((size_t) H * HDm * 4) * 3 + al((size_t) KVm * 4) * 2 + al((size_t) H * HDm / 32 * 36) +
                    al(E * 4) * 3 + al(G.att_floats * 4) + al((size_t) g.head_dim / 2 * 8) + al((size_t) g.gem_hd_swa / 2 * 8) +
                    al((size_t) g.head_dim / 2 * 8) + al((size_t) g.gem_hd_swa / 2 * 8) + 256;
     void* base = nullptr;
@@ -213,6 +228,7 @@ bool Glm5Model::gem4_alloc(std::string& err) {
     G.freq_swa = (double*) take((size_t) g.gem_hd_swa / 2 * 8);
     G.cs = (float2*) take((size_t) g.head_dim / 2 * 8);
     G.cs_swa = (float2*) take((size_t) g.gem_hd_swa / 2 * 8);
+    G.dpart = (float*) take(dpart * 4);   // (last: the arena's head is the caches' - qwen35_state_ - as before A40)
     for (int il = g.n_layers - 1; il >= 0; --il) (g.gem_is_swa(il) ? G.first_swa : G.first) = il;
     // the pairs' frequencies: a window layer base_swa^(-2j / hd_swa); a full layer base^(-2j / hd) / rope_freqs[j]
     {
@@ -298,8 +314,16 @@ bool Glm5Model::fast_gem4_layers(int64_t p, std::string& err) {
         const hp::Rows hr{G.qraw, 0, G.kraw, 0, L.v_is_k ? G.kraw : G.vraw, 0, Ly.q_norm, Ly.k_norm, nullptr, g.norm_eps,
                           H, KV, HD, cs, p, 1, Ly.lag_ring, Ly.kc, Ly.vc, G.qr, 0};
         if (!hp::head_prep_rows(hr, s)) { err = "gemma4: the head prep"; return false; }
-        const int64_t n = swa ? std::min<int64_t>(p + 1, Ly.lag_ring) : p + 1;
-        gk::attend(G.qr, Ly.kc, Ly.vc, n, H, KV, HD, 1.0f, G.att, G.ao, s);
+        // the attention: the part gqad::attend (flash-decode: the G heads share the K / V rows, two launches); the
+        // positions p - n_swa + 1 .. p of a window layer (its ring holds them).  STRATA_GEM4_ATTEND_OLD=1: gemma4_fast's
+        // attend (score / softmax / pv / combine) as before A40
+        static const bool att_old = [] { const char* v = getenv("STRATA_GEM4_ATTEND_OLD"); return v != nullptr && std::atoi(v) != 0; }();
+        const strata::kernels::gqad::Args da{G.qr, Ly.kc, Ly.vc, (int64_t) Ly.lag_ring, H, KV, HD, p, swa ? (int) g.n_swa : 0,
+                                             1.0f, G.dpart, G.dmax, G.ao};
+        if (att_old || !strata::kernels::gqad::attend(da, gem_cus_decode(), s)) {
+            const int64_t n = swa ? std::min<int64_t>(p + 1, Ly.lag_ring) : p + 1;
+            gk::attend(G.qr, Ly.kc, Ly.vc, n, H, KV, HD, 1.0f, G.att, G.ao, s);
+        }
         if (F->prof_on) F->mark("gem4_attend");
         gf::quantize_q8_1(G.ao, G.aoq, H * HD, s);
         gf::MvJob o = {Ly.out.q, G.aoq, G.ao, F->mixer, nullptr, 1.0f, Ly.out.type, H * HD, E};
@@ -333,7 +357,7 @@ bool Glm5Model::fast_gem4_layers(int64_t p, std::string& err) {
     gf::rms_q8(state_, nullptr, nw->second, g.norm_eps, E, F->head_x, F->head_xq, s);
     if (F->prof_on) F->mark("gem4_head");
     if (dumps) gem_dump(s, "result_norm", 0, F->head_x, E);
-    if (gk::launch_errors() != 0 || hp::launch_errors() != 0) {
+    if (gk::launch_errors() != 0 || hp::launch_errors() != 0 || strata::kernels::gqad::launch_errors() != 0) {
         err = "gemma4: a kernel launch failed";
         return false;
     }
