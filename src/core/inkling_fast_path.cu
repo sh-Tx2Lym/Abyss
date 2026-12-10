@@ -447,11 +447,7 @@ bool Glm5Model::ink_alloc(size_t& bytes_out, bool place, uint8_t*& at_out, std::
     {
         const char* kve = getenv("STRATA_GLM_KV_Q35");
         const int want = kve != nullptr ? std::max(0, std::min(3, std::atoi(kve))) : 0;
-#if defined(STRATA_USE_HIP)
-        const bool ok = false;
-#else
-        const bool ok = D == (size_t) ik::kHeadDim;
-#endif
+        const bool ok = D == (size_t) ik::kHeadDim;   // (A27: HIP too - its kernels take the int8 rows)
         q35_kv_ = want == 2 && ok ? 2 : 0;
         if (want != 0 && q35_kv_ == 0)
             std::fprintf(stderr, "inkling: --kv %s is not supported on this model's fast path%s - the KV cache stays FP16\n",

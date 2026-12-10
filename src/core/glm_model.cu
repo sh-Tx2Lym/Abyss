@@ -3080,11 +3080,7 @@ static std::vector<int> glm_search_bounds(const std::string& pack_dir, int64_t m
              : g.laguna ? (q35_kv == 2 ? 2.0 * (double) strata::kernels::lag::kv_row_bytes(2) : 4.0 * g.head_dim)   // (laguna: int8 only)
              : q35_kv != 0 ? (double) (strata::kernels::q35::kv_row_bytes(q35_kv, false) + strata::kernels::q35::kv_row_bytes(q35_kv, true)) : 4.0 * g.head_dim) +
         (g.q4x ? 4.0 * 128.0 * ((double) max_ctx / 4.0 + 2.0 + 3.0) : 0.0);
-#if defined(STRATA_USE_HIP)
-    constexpr bool kInkKv8 = false;   // (inkling's --kv int8: CUDA only for now - ink_alloc)
-#else
-    constexpr bool kInkKv8 = true;
-#endif
+    constexpr bool kInkKv8 = true;   // (A27: inkling's --kv int8 on HIP too - ink_alloc)
     const auto layer_state = [&](int l) {
         if (g.gem4) {   // (gemma4: FP16 K and V rows - a window layer's ring of n_swa rows, a full layer's context)
             const bool w = g.gem_is_swa(l);

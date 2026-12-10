@@ -1,6 +1,9 @@
 // src/kernels/cuda/inkling_fast.cu - see include/strata/kernels/inkling_fast.hpp.
 #include "strata/kernels/inkling_fast.hpp"
 #include "strata/kernels/pdl.hpp"
+#if defined(__HIPCC__) || defined(STRATA_USE_HIP)
+#include "strata/kernels/gqa_prompt_w12.cuh"
+#endif
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -9,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 namespace strata::kernels::ink {
 namespace {
@@ -859,6 +863,20 @@ __global__ void attn_combine_kernel(const float* __restrict__ part, int nsplit, 
 #define STRATA_INK_TC 2   // (device code for an older sm: traps; the host refuses such a device)
 #endif
 
+// 8 int8 codes (w) times their FP16 scale as 8 FP16 values: each code ^ 0x80 under FP16's 1024 is 1152 + code
+// exactly, the subtraction exact, the product rounded once - the bits of tc_h2((float) code * scale), without I2F
+// (the tensor-core kernels' int8 tiles, and gfx12's prompt attention's)
+__device__ __forceinline__ uint4 kv8_h8(uint2 w, __half s) {
+    const __half2 s2 = __half2half2(s), k = __float2half2_rn(1152.0f);
+    const uint32_t a = w.x ^ 0x80808080u, b = w.y ^ 0x80808080u;
+    const auto h = [&](uint32_t x, uint32_t sel) {
+        const uint32_t r = __byte_perm(x, 0x64646464u, sel);
+        const __half2 v = __hmul2(__hsub2(*reinterpret_cast<const __half2*>(&r), k), s2);
+        return *reinterpret_cast<const uint32_t*>(&v);
+    };
+    return make_uint4(h(a, 0x4140), h(a, 0x4342), h(b, 0x4140), h(b, 0x4342));
+}
+
 #if STRATA_INK_TC != 0
 constexpr int kTcBK = 64;   // keys a tile
 constexpr int kTcTW = 40;   // a bias table row (floats): 32 keys + 8 (conflict-free reads)
@@ -919,18 +937,6 @@ __device__ __forceinline__ uint32_t tc_h2(float lo, float hi) {
 // a K / V tile row's 16-byte chunk c in shared memory (XOR-swizzled: ldmatrix's 8 rows hit 8 bank groups)
 __device__ __forceinline__ int tc_at(int key, int c) {
     return key * kD + ((c ^ (key & 7)) << 3);
-}
-// 8 int8 codes (w) times their FP16 scale as 8 FP16 values: each code ^ 0x80 under FP16's 1024 is 1152 + code
-// exactly, the subtraction exact, the product rounded once - the bits of tc_h2((float) code * scale), without I2F
-__device__ __forceinline__ uint4 kv8_h8(uint2 w, __half s) {
-    const __half2 s2 = __half2half2(s), k = __float2half2_rn(1152.0f);
-    const uint32_t a = w.x ^ 0x80808080u, b = w.y ^ 0x80808080u;
-    const auto h = [&](uint32_t x, uint32_t sel) {
-        const uint32_t r = __byte_perm(x, 0x64646464u, sel);
-        const __half2 v = __hmul2(__hsub2(*reinterpret_cast<const __half2*>(&r), k), s2);
-        return *reinterpret_cast<const uint32_t*>(&v);
-    };
-    return make_uint4(h(a, 0x4140), h(a, 0x4342), h(b, 0x4140), h(b, 0x4342));
 }
 // --kv int8 in the loops: the next tile's chunks loaded into registers before the current tile's MMAs (issue) and
 // decoded into shared memory after them (put) - the loads in flight while the tensor cores work, as cp.async's are.
@@ -1533,6 +1539,67 @@ __global__ void __launch_bounds__(MT * 4 * 32) attn_dec_tc_kernel(
     }
 }
 #endif  // STRATA_INK_TC != 0
+
+// ---------------------------------------------------------------- the prompt path's attention on gfx12 WMMA (A27)
+// AMD's counterpart of attn_tc_kernel: the part w12::gqa_prompt (S^T = K Q^T and O^T = V^T P^T on WMMA, an online
+// softmax a lane pair a token) with Inkling's caches (FP16, or --kv int8's rows decoded to FP16 in LDS) and its
+// relative bias r_t . rel_bias[d] (d < extent) in F32 as attn_part_kernel adds it (the same products in the same order).
+#if STRATA_INK_TC == 0 && (defined(__HIPCC__) || defined(STRATA_USE_HIP))
+#define STRATA_INK_W12 1
+template <int KF>
+struct InkKv {
+    const __half* kc;
+    const __half* vc;
+    int ring, Hkv, kvh;
+    __device__ __forceinline__ uint4 row8(const __half* c, int j, int ci) const {
+        const size_t r = (size_t) (j % ring);
+        if (KF == 2) {
+            const uint8_t* b = kv8_row(c, r, Hkv, kvh);
+            return kv8_h8(reinterpret_cast<const uint2*>(b + 8)[ci], reinterpret_cast<const __half*>(b)[ci >> 2]);
+        }
+        return *reinterpret_cast<const uint4*>(c + (r * (size_t) Hkv + (size_t) kvh) * kD + ci * 8);
+    }
+    __device__ __forceinline__ uint4 k8(int j, int c) const { return row8(kc, j, c); }
+    __device__ __forceinline__ uint4 v8(int j, int c) const { return row8(vc, j, c); }
+};
+struct InkBias {
+    const float* r;
+    int64_t rs;
+    const float* relb;
+    int extent;
+    int brk;   // (STRATA_INK_W12_BREAK=1, a test switch: the distance off by one - what a wrong kernel's KL looks like)
+    float rv[kRel];
+    __device__ __forceinline__ void init(int t, int h) {
+        const float* p = r + (int64_t) t * rs + (size_t) h * kRel;
+#pragma unroll
+        for (int e = 0; e < kRel; ++e) rv[e] = p[e];
+    }
+    __device__ __forceinline__ bool tile(int dmin) const { return dmin < extent; }
+    __device__ __forceinline__ float at(int d) const {
+        d += brk;
+        if (d >= extent) return 0.0f;
+        const float4* rb = reinterpret_cast<const float4*>(relb + (size_t) d * kRel);
+        float b = 0.0f;
+#pragma unroll
+        for (int e4 = 0; e4 < kRel / 4; ++e4) {
+            const float4 x = rb[e4];
+            b += rv[4 * e4] * x.x;
+            b += rv[4 * e4 + 1] * x.y;
+            b += rv[4 * e4 + 2] * x.z;
+            b += rv[4 * e4 + 3] * x.w;
+        }
+        return b;
+    }
+};
+template <int G, int MT, int KF, bool QS>
+__global__ void __launch_bounds__(G * MT * 32) attn_w12_kernel(w12::GpArgs a, InkKv<KF> kv, InkBias b) {
+    __shared__ __align__(16) _Float16 sK[w12::kGpBK * w12::kGpKs];
+    __shared__ __align__(16) _Float16 sV[w12::kGpD * w12::kGpVs];
+    InkKv<KF> k = kv;
+    k.kvh = (int) blockIdx.y;
+    w12::gqa_prompt<G, MT, InkKv<KF>, InkBias, QS>(a, k, b, sK, sV);
+}
+#endif
 
 // ---------------------------------------------------------------- elementwise
 __global__ void gate_kernel(float* __restrict__ o, int64_t os, const float* __restrict__ g, int64_t gs, int n) {
@@ -2910,8 +2977,48 @@ static bool tc_env() {
     return v;
 }
 
+#if defined(STRATA_INK_W12)
+// the current device's compute units when it is an RDNA4 one (gfx12: attn_w12_kernel), else 0
+static int w12_cus() {
+    static const int v = [] {
+        int dev = 0;
+        hipDeviceProp_t p{};
+        if (hipGetDevice(&dev) != hipSuccess || hipGetDeviceProperties(&p, dev) != hipSuccess) return 0;
+        return std::strncmp(p.gcnArchName, "gfx12", 5) == 0 ? std::max(1, p.multiProcessorCount) : 0;
+    }();
+    return v;
+}
+#endif
+
+#if defined(STRATA_INK_W12)
+// STRATA_INK_W12_QSPLIT=1: q as FP16 + remainder (S on two WMMAs: about F32's q; the precision check)
+static bool w12_qsplit() {
+    static const bool v = getenv("STRATA_INK_W12_QSPLIT") != nullptr && std::atoi(getenv("STRATA_INK_W12_QSPLIT")) != 0;
+    return v;
+}
+// STRATA_INK_W12_CHECK=1 (a test switch): every call also runs attn into a scratch copy and prints the largest
+// difference of the outputs, its token and head, and the largest |out| - stderr, a sync a call
+__global__ void w12_diff_kernel(const float* __restrict__ a, const float* __restrict__ b, int64_t os, int HD, int T,
+                                unsigned long long* __restrict__ worst, unsigned* __restrict__ amax) {
+    const int t = blockIdx.x;
+    for (int i = threadIdx.x; i < HD; i += blockDim.x) {
+        const float x = a[(int64_t) t * os + i], y = b[(int64_t) t * os + i];
+        const float d = fabsf(x - y);
+        const unsigned db = isfinite(d) ? __float_as_uint(d) : 0x7f800000u;
+        atomicMax(worst, ((unsigned long long) db << 32) | ((unsigned long long) t << 8) | (unsigned) (i / kD));
+        atomicMax(amax, __float_as_uint(fabsf(y)));
+    }
+}
+static bool w12_check() {
+    static const bool v = getenv("STRATA_INK_W12_CHECK") != nullptr && std::atoi(getenv("STRATA_INK_W12_CHECK")) != 0;
+    return v;
+}
+#endif
+
 bool attn_prompt_on() {
-#if STRATA_INK_TC == 0
+#if defined(STRATA_INK_W12)
+    return tc_env() && w12_cus() > 0;
+#elif STRATA_INK_TC == 0
     return false;
 #else
     return tc_env();
@@ -2922,7 +3029,80 @@ bool attn_prompt(const float* q, int64_t qs, const float* r, int64_t rs, const f
                  const float* rel_bias, int extent, const uint16_t* kc, const uint16_t* vc, int ring, int n_head,
                  int n_head_kv, int64_t p0, int T, int window, float scale, float* part, int max_splits, float* out,
                  int64_t os, cudaStream_t s, int kv) {
-#if STRATA_INK_TC == 0
+#if defined(STRATA_INK_W12)
+    if (T <= 0) return true;
+    if (!tc_env() || n_head_kv <= 0 || n_head % n_head_kv != 0) return false;
+    const int ncu = w12_cus();
+    if (ncu == 0) return false;
+    const int G = n_head / n_head_kv;
+    const int MT = G <= 3 ? 2 : 1;
+    const int BQ = 16 * MT;
+    const int nb = (T + BQ - 1) / BQ;
+    // the key splits: the blocks fill the GPU twice over, a split 4 tiles at the least (attn_tc_kernel's rule)
+    const int64_t span = window > 0 ? std::min<int64_t>(p0 + T, (int64_t) window + BQ) : p0 + T;
+    const int64_t tiles = (span + w12::kGpBK - 1) / w12::kGpBK;
+    const int64_t want = ((int64_t) 2 * ncu + (int64_t) nb * n_head_kv - 1) / ((int64_t) nb * n_head_kv);
+    const int ns = (int) std::max<int64_t>(1, std::min<int64_t>({(int64_t) max_splits, want, tiles / 4}));
+    const dim3 grid((unsigned) nb, (unsigned) n_head_kv, (unsigned) ns);
+    w12::GpArgs a{q, qs, sink, ss, n_head, n_head_kv, p0, T, window, scale, part, max_splits, out, os};
+    const InkBias bias{r, rs, rel_bias, extent, getenv("STRATA_INK_W12_BREAK") != nullptr ? 1 : 0, {}};
+#define INK_W12Q(GG, MM, QQ) do { if (kv == 2) attn_w12_kernel<GG, MM, 2, QQ><<<grid, GG * MM * 32, 0, s>>>(a, \
+        InkKv<2>{(const __half*) kc, (const __half*) vc, ring, n_head_kv, 0}, bias); \
+        else attn_w12_kernel<GG, MM, 0, QQ><<<grid, GG * MM * 32, 0, s>>>(a, \
+        InkKv<0>{(const __half*) kc, (const __half*) vc, ring, n_head_kv, 0}, bias); } while (0)
+#define INK_W12(GG, MM) do { if (w12_qsplit()) INK_W12Q(GG, MM, true); else INK_W12Q(GG, MM, false); } while (0)
+    switch (G) {
+        case 1: INK_W12(1, 2); break;
+        case 2: INK_W12(2, 2); break;
+        case 3: INK_W12(3, 2); break;
+        case 4: INK_W12(4, 1); break;
+        case 6: INK_W12(6, 1); break;
+        default: return false;
+    }
+#undef INK_W12
+#undef INK_W12Q
+    check("attn_w12");
+    if (ns > 1) {
+        attn_combine_kernel<<<dim3((unsigned) n_head, (unsigned) T), kD, 0, s>>>(part, ns, max_splits, sink, ss, n_head,
+                                                                               out, os);
+        check("attn_combine");
+    }
+    if (w12_check()) {
+        static float* ref = nullptr;
+        static size_t cap = 0;
+        static unsigned long long* dw = nullptr;
+        static unsigned* dm = nullptr;
+        static int call = 0;
+        const size_t need = (size_t) T * (size_t) os;
+        if (need > cap) {
+            if (ref) cudaFree(ref);
+            cudaMalloc(&ref, need * sizeof(float));
+            cap = need;
+        }
+        if (!dw) {
+            cudaMalloc(&dw, sizeof(unsigned long long));
+            cudaMalloc(&dm, sizeof(unsigned));
+        }
+        cudaMemsetAsync(dw, 0, sizeof(unsigned long long), s);
+        cudaMemsetAsync(dm, 0, sizeof(unsigned), s);
+        attn(q, qs, r, rs, sink, ss, rel_bias, extent, kc, vc, ring, n_head, n_head_kv, p0, T, window, scale, part,
+             max_splits, ref, os, s, false, nullptr, nullptr, kv);
+        w12_diff_kernel<<<T, 256, 0, s>>>(out, ref, os, n_head * kD, T, dw, dm);
+        unsigned long long w = 0;
+        unsigned mx = 0;
+        cudaMemcpyAsync(&w, dw, sizeof w, cudaMemcpyDeviceToHost, s);
+        cudaMemcpyAsync(&mx, dm, sizeof mx, cudaMemcpyDeviceToHost, s);
+        cudaStreamSynchronize(s);
+        const unsigned wd = (unsigned) (w >> 32);
+        float d = 0.0f, m = 0.0f;
+        std::memcpy(&d, &wd, 4);
+        std::memcpy(&m, &mx, 4);
+        std::fprintf(stderr, "W12CHECK %d p0 %lld T %d win %d ext %d splits %d: max diff %.3e at t %u h %u, max |out| %.3e\n",
+                     call++, (long long) p0, T, window, extent, ns, d, (unsigned) ((w >> 8) & 0xffffff),
+                     (unsigned) (w & 0xff), m);
+    }
+    return true;
+#elif STRATA_INK_TC == 0
     (void) q, (void) qs, (void) r, (void) rs, (void) sink, (void) ss, (void) rel_bias, (void) extent, (void) kc;
     (void) vc, (void) ring, (void) n_head, (void) n_head_kv, (void) p0, (void) T, (void) window, (void) scale;
     (void) part, (void) max_splits, (void) out, (void) os, (void) s, (void) kv;

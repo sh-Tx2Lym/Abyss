@@ -211,6 +211,9 @@ STRATA_INK_F16  # src/kernels/cuda/inkling_fast.cu
 STRATA_INK_NV_DQ  # src/core/glm_prefill.cu
 STRATA_INK_NV_OWN  # src/core/glm_prefill.cu
 STRATA_INK_PREFILL  # src/core/inkling_fast_path.cu
+STRATA_INK_W12_BREAK  # src/kernels/cuda/inkling_fast.cu
+STRATA_INK_W12_CHECK  # src/kernels/cuda/inkling_fast.cu
+STRATA_INK_W12_QSPLIT  # src/kernels/cuda/inkling_fast.cu
 STRATA_IO_THREADS  # src/platform/direct_file.cpp
 STRATA_IQ_GATHER  # src/kernels/cpu/iq_avx512.cpp
 STRATA_IQ_PREFETCH  # src/kernels/cpu/iq_avx512.cpp
