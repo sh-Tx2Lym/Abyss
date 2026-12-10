@@ -36,15 +36,18 @@ void add_norm_rows(float* R, int64_t ldr, const float* y, const float* y2, int64
 /// row t: out[t ldo] = rms(x[t ldx]) * (w ? w : 1) * a
 void norm_rows(const float* x, int64_t ldx, const float* w, float a, float eps, int n, float* out, int64_t ldo, int T,
                cudaStream_t s);
-/// Whether prompt_attn serves this head dim here (HIP gfx12: 256 - the window layers)
+/// Whether prompt_attn serves this head dim here (HIP gfx12: 256 - the window layers - and 512 - the full ones)
 bool prompt_attn_ok(int hd);
-/// The rows p0 .. p0 + T - 1's attention (causal, the last `window` positions, scale, GQA): q [T][n_head][hd]; keys /
-/// values at positions >= p0 from k_new / v_new (FP16 [t][n_kv][hd]), older ones from the ring (row j % ring, which
-/// holds the window before p0); out [T][n_head][hd]; part: prompt_attn_part_floats.  The part w12::gqa_prompt_d.
-/// false: not served (the caller has another way)
+/// The rows a block of prompt_attn takes (its splits' rule: the caller sizes part with it)
+int prompt_attn_rows(int hd, int n_head, int n_kv);
+/// The rows p0 .. p0 + T - 1's attention (causal, the last `window` positions or 0 = every one, scale, GQA): q
+/// [T][n_head][hd]; keys / values at positions >= new_from from k_new / v_new (FP16 [t - (new_from - p0)][n_kv][hd]),
+/// older ones from the cache (row j % ring: a window layer's ring holds the window before p0); out [T][n_head][hd];
+/// part: prompt_attn_part_floats.  The parts w12::gqa_prompt_d (hd 256) / w12::gqa_prompt_dsplit (hd 512).  false:
+/// not served (the caller has another way)
 bool prompt_attn(const float* q, const uint16_t* k_ring, const uint16_t* v_ring, int ring, const uint16_t* k_new,
-                 const uint16_t* v_new, int64_t p0, int T, int n_head, int n_kv, int hd, int window, float scale,
-                 float* part, int max_splits, int ncu, float* out, cudaStream_t s);
+                 const uint16_t* v_new, int64_t new_from, int64_t p0, int T, int n_head, int n_kv, int hd, int window,
+                 float scale, float* part, int max_splits, int ncu, float* out, cudaStream_t s);
 size_t prompt_attn_part_floats(int T, int n_head, int hd, int max_splits);
 /// The new rows (FP16 [t][row_elems]) into the ring at (p0 + t) % ring, the last `ring` of them
 void ring_put(const uint16_t* k_new, const uint16_t* v_new, int64_t p0, int T, int ring, int row_elems, uint16_t* k_ring,

@@ -40,6 +40,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -352,8 +353,8 @@ int gem_cus() {
     }();
     return n;
 }
-int gem_splits(int tn, int n_kv) {
-    const int nb = (tn + 63) / 64;   // (16 MT rows a block, MT 4 for G 2: the widest)
+int gem_splits(int tn, int hd, int n_head, int n_kv) {
+    const int bq = gk::prompt_attn_rows(hd, n_head, n_kv), nb = (tn + bq - 1) / bq;
     return std::max(1, std::min(kGemSplitsMax, (2 * std::max(gem_cus(), 1) + nb * n_kv - 1) / std::max(nb * n_kv, 1)));
 }
 struct GemCarve {
@@ -386,8 +387,9 @@ GemMixBufs gem_carve_mix(GemCarve& c, size_t tn, const Glm5Geometry& g) {
     b.kn = c.take<uint16_t>(tn * KVR);
     b.vn = c.take<uint16_t>(tn * KVR);
     b.cs = c.take<float2>(tn * HD / 2);
-    b.part = c.take<float>(strata::kernels::gem4::prompt_attn_part_floats((int) tn, (int) H, g.gem_hd_swa,
-                                                                          gem_splits((int) tn, g.gem_kv_swa)));
+    b.part = c.take<float>(std::max(
+        gk::prompt_attn_part_floats((int) tn, (int) H, g.gem_hd_swa, gem_splits((int) tn, g.gem_hd_swa, (int) H, g.gem_kv_swa)),
+        gk::prompt_attn_part_floats((int) tn, (int) H, g.head_dim, gem_splits((int) tn, g.head_dim, (int) H, g.attn_head_kv))));
     return b;
 }
 // a sub-batch of the dense FFN: gate, up, the GLU's FP16
@@ -491,19 +493,23 @@ bool Glm5Model::gem4_prompt_mixer(int il, int64_t p0, int tn, const uint16_t* x1
         const hp::Rows hr{B.q, QD, B.k, KVD, vsrc, KVD, Ly.q_norm, Ly.k_norm, nullptr, g.norm_eps, H, KV, HD, B.cs, 0, tn,
                           (int64_t) tn, B.kn, B.vn, B.qr, QD};
         if (!hp::head_prep_rows(hr, s)) { err = "gemma4: the prompt head prep"; return false; }
-        if (!gk::prompt_attn(B.qr, Ly.kc, Ly.vc, Ly.lag_ring, B.kn, B.vn, p0, tn, H, KV, HD, (int) g.n_swa, 1.0f, B.part,
-                             gem_splits(tn, KV), gem_cus(), B.ao, s)) {
+        if (!gk::prompt_attn(B.qr, Ly.kc, Ly.vc, Ly.lag_ring, B.kn, B.vn, p0, p0, tn, H, KV, HD, (int) g.n_swa, 1.0f,
+                             B.part, gem_splits(tn, HD, H, KV), gem_cus(), B.ao, s)) {
             err = "gemma4: the window layers' prompt attention";
             return false;
         }
         gk::ring_put(B.kn, B.vn, p0, tn, Ly.lag_ring, KVD, Ly.kc, Ly.vc, s);
     } else {
-        // a full layer: its rows straight into the cache (the context), then the token path's attend a row
+        // a full layer: its rows straight into the cache (the context), then the attention over the cache (the part
+        // w12::gqa_prompt_dsplit at head dim 512); STRATA_GEM4_FULL_ROWS=1: the token path's attend a row (the check)
         const hp::Rows hr{B.q, QD, B.k, KVD, vsrc, KVD, Ly.q_norm, Ly.k_norm, nullptr, g.norm_eps, H, KV, HD, B.cs, p0, tn,
                           (int64_t) Ly.lag_ring, Ly.kc, Ly.vc, B.qr, QD};
         if (!hp::head_prep_rows(hr, s)) { err = "gemma4: the prompt head prep"; return false; }
-        for (int t = 0; t < tn; ++t)
-            gk::attend(B.qr + (size_t) t * QD, Ly.kc, Ly.vc, p0 + t + 1, H, KV, HD, 1.0f, G.att, B.ao + (size_t) t * QD, s);
+        static const bool rows_env = [] { const char* v = getenv("STRATA_GEM4_FULL_ROWS"); return v != nullptr && std::atoi(v) != 0; }();
+        if (rows_env || !gk::prompt_attn(B.qr, Ly.kc, Ly.vc, Ly.lag_ring, nullptr, nullptr, INT64_MAX, p0, tn, H, KV, HD, 0,
+                                         1.0f, B.part, gem_splits(tn, HD, H, KV), gem_cus(), B.ao, s))
+            for (int t = 0; t < tn; ++t)
+                gk::attend(B.qr + (size_t) t * QD, Ly.kc, Ly.vc, p0 + t + 1, H, KV, HD, 1.0f, G.att, B.ao + (size_t) t * QD, s);
     }
     mark(swa ? "gem4_attn_swa" : "gem4_attn_full");
     if (!skip_output) {

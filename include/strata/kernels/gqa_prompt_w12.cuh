@@ -243,6 +243,168 @@ __device__ __forceinline__ void gqa_prompt_d(const GpArgs& a, const Kv& kv, Bias
     }
 }
 
+// The dim-split form (A40): a head's rows taken by a wave pair, each wave half the head dim (D 512 - Gemma 4's full
+// layers - does not fit one wave's registers: q 128 + O 256 VGPRs).  Block (b, KV head, split): 2 G MT waves; wave w:
+// dim half w & 1, q head (w >> 1) % G, tokens 16 ((w >> 1) / G) .. + 15.  A key tile: each wave its half's S^T = K Q^T
+// into LDS (sX), then both read the pair's two halves and add them in one order (the same scores, the same bits on
+// both), the mask and the online softmax as gqa_prompt_d on both, and each wave O^T += V^T P^T over its half's dims.
+// LDS: sK [BK][D + 8], sV [D][BK + 8] halves, sX [2 G MT][BK / 16][256] floats (gp_dsplit_lds).
+template <int D, int BK, int NW>
+constexpr int gp_dsplit_lds() { return (BK * (D + 8) + D * (BK + 8)) * 2 + NW * (BK / 16) * 256 * 4; }
+
+template <int D, int BK, int G, int MT, class Kv, class Bias, bool SINK = true>
+__device__ __forceinline__ void gqa_prompt_dsplit(const GpArgs& a, const Kv& kv, Bias bias, _Float16* sK, _Float16* sV,
+                                                  float* sX) {
+    using Sh = GpShape<D, BK>;
+    constexpr int DH = D / 2, DSH = DH / 16;
+    constexpr int NW = 2 * G * MT, BQ = 16 * MT, NT = NW * 32;
+    constexpr int KB = Sh::kKB, C = Sh::kC, Ks = Sh::kKs, Vs = Sh::kVs;
+    const int kvh = blockIdx.y, split = blockIdx.z, nsplit = gridDim.z;
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, hi = lane >> 4, n = lane & 15;
+    const int hf = warp & 1, pw = warp >> 1, g = pw % G, mt = pw / G, h = kvh * G + g, d0 = hf * DH;
+    const int tf = blockIdx.x * BQ, tl = min(a.T, tf + BQ) - 1;
+    const int pf = (int) a.p0 + tf, pl = (int) a.p0 + tl;
+    const int window = a.window;
+    const int lo = window > 0 ? max(pf - window + 1, 0) : 0;
+    const int ntile = (pl - lo + BK) / BK;
+    const int per = (ntile + nsplit - 1) / nsplit;
+    const int i0 = split * per, i1 = min(ntile, i0 + per);
+    const int wt = tf + mt * 16;
+    const bool wact = wt <= tl;
+    const int wp0 = (int) a.p0 + wt, wp1 = (int) a.p0 + min(wt + 15, tl);
+    const int t = wt + n, tc = min(t, tl);
+    const int pt = (int) a.p0 + t;
+    h8 qf[DSH];
+    {
+        const float* qr = a.q + (int64_t) tc * a.qs + (size_t) h * D + d0 + 8 * hi;
+#pragma unroll
+        for (int ks = 0; ks < DSH; ++ks) {
+            const float4 x0 = *reinterpret_cast<const float4*>(qr + 16 * ks);
+            const float4 x1 = *reinterpret_cast<const float4*>(qr + 16 * ks + 4);
+            const float x[8] = {x0.x, x0.y, x0.z, x0.w, x1.x, x1.y, x1.z, x1.w};
+#pragma unroll
+            for (int e = 0; e < 8; ++e) qf[ks][e] = (_Float16) (x[e] * a.scale);
+        }
+    }
+    bias.init(tc, h);
+    f8 o[DSH];
+#pragma unroll
+    for (int db = 0; db < DSH; ++db) o[db] = zero8();
+    float m = -INFINITY, l = 0.0f;
+    float* xo = sX + (size_t) warp * KB * 256;            // this wave's half of the scores
+    const float* x0p = sX + (size_t) (pw * 2) * KB * 256;  // the pair's dims 0 .. DH - 1, then DH .. D - 1
+    const float* x1p = x0p + (size_t) KB * 256;
+    for (int it = i0; it < i1; ++it) {
+        const int j0 = lo + it * BK, j1 = j0 + BK - 1;
+        __syncthreads();   // the last tile's reads done (sK, sV, sX)
+        for (int i = threadIdx.x; i < BK * C; i += NT) {
+            const int key = i / C, c = i % C, j = j0 + key;
+            const uint4 v = j <= pl ? kv.k8(j, c) : make_uint4(0u, 0u, 0u, 0u);
+            *reinterpret_cast<uint4*>(sK + key * Ks + c * 8) = v;
+        }
+        for (int i = threadIdx.x; i < BK / 2 * C; i += NT) {
+            const int k2 = 2 * (i / C), c = i % C, j = j0 + k2;
+            const uint4 v0 = j <= pl ? kv.v8(j, c) : make_uint4(0u, 0u, 0u, 0u);
+            const uint4 v1 = j + 1 <= pl ? kv.v8(j + 1, c) : make_uint4(0u, 0u, 0u, 0u);
+            const uint32_t w0[4] = {v0.x, v0.y, v0.z, v0.w}, w1[4] = {v1.x, v1.y, v1.z, v1.w};
+#pragma unroll
+            for (int e = 0; e < 4; ++e) {
+                *reinterpret_cast<uint32_t*>(sV + (c * 8 + 2 * e) * Vs + k2) = (w0[e] & 0xffffu) | (w1[e] << 16);
+                *reinterpret_cast<uint32_t*>(sV + (c * 8 + 2 * e + 1) * Vs + k2) = (w0[e] >> 16) | (w1[e] & 0xffff0000u);
+            }
+        }
+        __syncthreads();
+        // (a pair's waves share wact and their tokens: both run the tile or both skip it - the barrier below is everyone's)
+        const bool act = wact && j0 <= wp1 && (window <= 0 || j1 >= wp0 - window + 1);
+        if (act) {
+#pragma unroll
+            for (int kb = 0; kb < KB; ++kb) {
+                f8 sp = zero8();
+                const _Float16* kr = sK + (16 * kb + n) * Ks + d0 + 8 * hi;
+#pragma unroll
+                for (int ks = 0; ks < DSH; ++ks) sp = mma(*reinterpret_cast<const h8*>(kr + 16 * ks), qf[ks], sp);
+#pragma unroll
+                for (int i = 0; i < 8; ++i) xo[kb * 256 + lane * 8 + i] = sp[i];
+            }
+        }
+        __syncthreads();   // the pair's halves in sX
+        if (!act) continue;
+        f8 s[KB];
+#pragma unroll
+        for (int kb = 0; kb < KB; ++kb)
+#pragma unroll
+            for (int i = 0; i < 8; ++i) s[kb][i] = x0p[kb * 256 + lane * 8 + i] + x1p[kb * 256 + lane * 8 + i];
+        const bool all = j1 <= wp0 && (window <= 0 || j0 >= wp1 - window + 1);
+        const bool bt = bias.tile(wp0 - j1);
+        float x = -INFINITY;
+#pragma unroll
+        for (int kb = 0; kb < KB; ++kb)
+#pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                const int j = j0 + 16 * kb + 8 * hi + i;
+                float v = s[kb][i];
+                if (!all && (j > pt || (window > 0 && j <= pt - window))) v = -INFINITY;
+                else if (bt) v += bias.at(pt - j);
+                s[kb][i] = v;
+                x = fmaxf(x, v);
+            }
+        x = fmaxf(x, __shfl_xor_sync(0xffffffffu, x, 16));
+        const float nm = fmaxf(m, x);
+        const float u = nm == -INFINITY ? 0.0f : nm;
+        const float f = __expf(m - u);
+        m = nm;
+        h8 p[KB];
+        float ls = 0.0f;
+#pragma unroll
+        for (int kb = 0; kb < KB; ++kb)
+#pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                const _Float16 e = (_Float16) __expf(s[kb][i] - u);
+                p[kb][i] = e;
+                ls += (float) e;
+            }
+        l = l * f + ls;
+#pragma unroll
+        for (int db = 0; db < DSH; ++db) {
+            o[db] *= f;
+            const _Float16* vr = sV + (d0 + 16 * db + n) * Vs + 8 * hi;
+#pragma unroll
+            for (int kb = 0; kb < KB; ++kb) o[db] = mma(*reinterpret_cast<const h8*>(vr + 16 * kb), p[kb], o[db]);
+        }
+    }
+    l += __shfl_xor_sync(0xffffffffu, l, 16);
+    if (!wact || t > tl) return;
+    if (nsplit == 1) {
+        float inv;
+        if (SINK) {
+            const float sk = a.sink[(int64_t) t * a.ss + h];
+            const float M = fmaxf(m, sk);
+            const float ff = m == -INFINITY ? 0.0f : expf(m - M);
+            inv = ff / (l * ff + expf(sk - M));
+        } else {
+            inv = 1.0f / l;
+        }
+        float* orow = a.out + (int64_t) t * a.os + (size_t) h * D + d0 + 8 * hi;
+#pragma unroll
+        for (int db = 0; db < DSH; ++db) {
+            *reinterpret_cast<float4*>(orow + 16 * db) =
+                make_float4(o[db][0] * inv, o[db][1] * inv, o[db][2] * inv, o[db][3] * inv);
+            *reinterpret_cast<float4*>(orow + 16 * db + 4) =
+                make_float4(o[db][4] * inv, o[db][5] * inv, o[db][6] * inv, o[db][7] * inv);
+        }
+    } else {
+        float* pr = a.part + (((size_t) t * a.H + h) * a.max_splits + split) * Sh::kPart;
+        if (hf == 0 && hi == 0) {
+            pr[0] = m;
+            pr[1] = l;
+        }
+#pragma unroll
+        for (int db = 0; db < DSH; ++db)
+#pragma unroll
+            for (int i = 0; i < 8; ++i) pr[2 + d0 + 16 * db + 8 * hi + i] = o[db][i];
+    }
+}
+
 // Inkling's (A27): head dim 128, 64-key tiles
 template <int G, int MT, class Kv, class Bias, bool QS = false>
 __device__ __forceinline__ void gqa_prompt(const GpArgs& a, const Kv& kv, Bias bias, _Float16* sK, _Float16* sV) {

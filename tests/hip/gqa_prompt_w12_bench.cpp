@@ -1,4 +1,5 @@
-// A40: the part w12::gqa_prompt_d (a prompt's GQA attention on gfx12 WMMA) at head dim 128 and 256, against a
+// A40: the parts w12::gqa_prompt_d / gqa_prompt_dsplit (a prompt's GQA attention on gfx12 WMMA) at head dim 128, 256
+// and 512 (the dim-split form: Gemma 4's full layers), against a
 // double-precision CPU reference on a few tokens, and its time.  Synthetic FP16 ring caches, no model, no score term
 // (GpNoBias), no sink.  Cases: D 128 G 3 (Inkling's shape), D 256 G 2 window 1024 (Gemma 4's window layers), D 256
 // G 8 no window (a full-attention layer of head dim 256).  The ring wraps: a window case's ring is window + T rows.
@@ -66,9 +67,22 @@ __global__ void __launch_bounds__(G * MT * 32) bench_kernel(w12::GpArgs a, RingK
     w12::gqa_prompt_d<D, BK, G, MT, RingKv<D>, w12::GpNoBias, false, false>(a, k, w12::GpNoBias{}, sK, sV);
 }
 
+// the dim-split form (A40): a wave pair a head's rows, 16-key tiles
 template <int D, int G, int MT>
+__global__ void __launch_bounds__(2 * G * MT * 32) bench_kernel_ds(w12::GpArgs a, RingKv<D> kv) {
+    constexpr int BK = 16;
+    using Sh = w12::GpShape<D, BK>;
+    __shared__ __align__(16) _Float16 sK[BK * Sh::kKs];
+    __shared__ __align__(16) _Float16 sV[D * Sh::kVs];
+    __shared__ __align__(16) float sX[2 * G * MT * (BK / 16) * 256];
+    RingKv<D> k = kv;
+    k.kvh = (int) blockIdx.y;
+    w12::gqa_prompt_dsplit<D, BK, G, MT, RingKv<D>, w12::GpNoBias, false>(a, k, w12::GpNoBias{}, sK, sV, sX);
+}
+
+template <int D, int G, int MT, bool DS = false>
 static void run(const char* name, int Hkv, int64_t p0, int T, int window, int reps, int ncu) {
-    constexpr int BK = w12::gp_bk<D>();
+    constexpr int BK = DS ? 16 : w12::gp_bk<D>();
     using Sh = w12::GpShape<D, BK>;
     const int H = G * Hkv;
     const int64_t n = p0 + T;
@@ -112,7 +126,8 @@ static void run(const char* name, int Hkv, int64_t p0, int T, int window, int re
                         (int64_t) H * D};
     const RingKv<D> kv{dk, dv, ring, Hkv, 0};
     auto launch = [&] {
-        bench_kernel<D, BK, G, MT><<<grid, G * MT * 32>>>(a, kv);
+        if constexpr (DS) bench_kernel_ds<D, G, MT><<<grid, 2 * G * MT * 32>>>(a, kv);
+        else bench_kernel<D, BK, G, MT><<<grid, G * MT * 32>>>(a, kv);
         if (ns > 1) w12::gqa_combine_kernel<D><<<dim3((unsigned) H, (unsigned) T), D>>>(dpart, ns, max_splits, nullptr, 0, H, dout, (int64_t) H * D);
     };
     launch();
@@ -180,5 +195,7 @@ int main(int argc, char** argv) {
     run<128, 3, 8>("Inkling shape", 2, p0, T, 0, reps, prop.multiProcessorCount);
     run<256, 2, 4>("Gemma 4 window layer", 8, p0, T, 1024, reps, prop.multiProcessorCount);
     run<256, 8, 1>("full layer, head dim 256", 2, p0, T, 0, reps, prop.multiProcessorCount);
+    run<256, 2, 4, true>("dim-split, Gemma window", 8, p0, T, 1024, reps, prop.multiProcessorCount);
+    run<512, 8, 1, true>("dim-split, Gemma 4 full layer", 2, p0, T, 0, reps, prop.multiProcessorCount);
     return 0;
 }

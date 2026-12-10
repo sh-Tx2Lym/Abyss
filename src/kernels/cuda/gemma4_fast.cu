@@ -214,13 +214,15 @@ __global__ void __launch_bounds__(kNormThreads) norm_kernel(const float* x, int6
 }
 
 #if defined(__HIPCC__) || defined(STRATA_USE_HIP)
-// the prompt path's window-layer attention on gfx12 WMMA (the part w12::gqa_prompt_d, A40): keys at positions >= p0 from
-// the chunk's new rows (FP16 [t][n_kv][HD], written there by the head prep), older ones from the ring (row j % ring) -
-// the ring keeps exactly the window, so the new rows go into it only after this
+// the prompt path's attention on gfx12 WMMA (A40): a window layer the part w12::gqa_prompt_d (head dim 256), a full
+// layer w12::gqa_prompt_dsplit (head dim 512: a wave pair a head's rows).  Keys at positions >= new_from from the
+// chunk's new rows (FP16 [t][n_kv][HD], written there by the head prep), older ones from the cache (row j % ring) - a
+// window layer's ring keeps exactly the window, so its new rows go into it only after this; a full layer's rows are
+// in its cache already (new_from past every position)
 template <int HD>
 struct RingNewKv {
     const uint16_t *kr, *vr, *kn, *vn;
-    int64_t p0;
+    int64_t p0;   // (new_from)
     int ring, n_kv, kvh;
     __device__ __forceinline__ uint4 row8(const uint16_t* ring_c, const uint16_t* new_c, int j, int c) const {
         const uint16_t* r = j >= p0 ? new_c + ((size_t) (j - p0) * n_kv + kvh) * HD
@@ -240,6 +242,18 @@ __global__ void __launch_bounds__(G * MT * 32) prompt_attn_kernel(strata::kernel
     RingNewKv<HD> k = kv;
     k.kvh = (int) blockIdx.y;
     w12::gqa_prompt_d<HD, BK, G, MT, RingNewKv<HD>, w12::GpNoBias, false, false>(a, k, w12::GpNoBias{}, sK, sV);
+}
+template <int HD, int G, int MT>
+__global__ void __launch_bounds__(2 * G * MT * 32) prompt_attn_ds_kernel(strata::kernels::w12::GpArgs a, RingNewKv<HD> kv) {
+    namespace w12 = strata::kernels::w12;
+    constexpr int BK = 16;
+    using Sh = w12::GpShape<HD, BK>;
+    __shared__ __align__(16) _Float16 sK[BK * Sh::kKs];
+    __shared__ __align__(16) _Float16 sV[HD * Sh::kVs];
+    __shared__ __align__(16) float sX[2 * G * MT * (BK / 16) * 256];
+    RingNewKv<HD> k = kv;
+    k.kvh = (int) blockIdx.y;
+    w12::gqa_prompt_dsplit<HD, BK, G, MT, RingNewKv<HD>, w12::GpNoBias, false>(a, k, w12::GpNoBias{}, sK, sV, sX);
 }
 // the new rows into the ring (the last `ring` of them: earlier ones would be overwritten anyway)
 __global__ void ring_put_kernel(const uint16_t* __restrict__ kn, const uint16_t* __restrict__ vn, int64_t p0, int T,
@@ -323,49 +337,68 @@ void norm_rows(const float* x, int64_t ldx, const float* w, float a, float eps, 
 
 bool prompt_attn_ok(int hd) {
 #if defined(__HIPCC__) || defined(STRATA_USE_HIP)
-    return hd == 256;
+    return hd == 256 || hd == 512;
 #else
     (void) hd;
     return false;
 #endif
 }
 
+int prompt_attn_rows(int hd, int n_head, int n_kv) {
+    const int G = n_kv > 0 ? n_head / n_kv : 1;
+    return 16 * (hd == 512 ? std::max(1, 8 / std::max(G, 1)) : (G <= 2 ? 4 : G <= 4 ? 2 : 1));
+}
+
 bool prompt_attn(const float* q, const uint16_t* k_ring, const uint16_t* v_ring, int ring, const uint16_t* k_new,
-                 const uint16_t* v_new, int64_t p0, int T, int n_head, int n_kv, int hd, int window, float scale,
-                 float* part, int max_splits, int ncu, float* out, cudaStream_t s) {
+                 const uint16_t* v_new, int64_t new_from, int64_t p0, int T, int n_head, int n_kv, int hd, int window,
+                 float scale, float* part, int max_splits, int ncu, float* out, cudaStream_t s) {
 #if defined(__HIPCC__) || defined(STRATA_USE_HIP)
     namespace w12 = strata::kernels::w12;
     if (T <= 0) return true;
     const int G = n_kv > 0 ? n_head / n_kv : 0;
-    if (hd != 256 || G * n_kv != n_head) return false;
-    constexpr int HD = 256, BK = w12::gp_bk<HD>();
-    const int MT = G <= 2 ? 4 : G <= 4 ? 2 : 1;
-    const int BQ = 16 * MT, nb = (T + BQ - 1) / BQ;
+    if ((hd != 256 && hd != 512) || G * n_kv != n_head) return false;
+    const int BK = hd == 512 ? 16 : w12::gp_bk<256>();
+    const int BQ = prompt_attn_rows(hd, n_head, n_kv), MT = BQ / 16, nb = (T + BQ - 1) / BQ;
     // the key splits as Inkling's attn_prompt picks them: the blocks fill the GPU twice, a split 4 tiles at the least
     const int64_t span = window > 0 ? std::min<int64_t>(p0 + T, (int64_t) window + BQ) : p0 + T;
     const int64_t tiles = (span + BK - 1) / BK;
     const int64_t want = ((int64_t) 2 * std::max(ncu, 1) + (int64_t) nb * n_kv - 1) / ((int64_t) nb * n_kv);
     const int ns = (int) std::max<int64_t>(1, std::min<int64_t>({(int64_t) max_splits, want, tiles / 4}));
     const dim3 grid((unsigned) nb, (unsigned) n_kv, (unsigned) ns);
-    const w12::GpArgs a{q, (int64_t) n_head * HD, nullptr, 0, n_head, n_kv, p0, T, window, scale, part, max_splits, out,
-                        (int64_t) n_head * HD};
-    const RingNewKv<HD> kv{k_ring, v_ring, k_new, v_new, p0, ring, n_kv, 0};
-    switch (G) {
-        case 1: prompt_attn_kernel<HD, 1, 4><<<grid, 1 * 4 * 32, 0, s>>>(a, kv); break;
-        case 2: prompt_attn_kernel<HD, 2, 4><<<grid, 2 * 4 * 32, 0, s>>>(a, kv); break;
-        case 4: prompt_attn_kernel<HD, 4, 2><<<grid, 4 * 2 * 32, 0, s>>>(a, kv); break;
-        case 8: prompt_attn_kernel<HD, 8, 1><<<grid, 8 * 1 * 32, 0, s>>>(a, kv); break;
-        default: return false;
+    const w12::GpArgs a{q, (int64_t) n_head * hd, nullptr, 0, n_head, n_kv, p0, T, window, scale, part, max_splits, out,
+                        (int64_t) n_head * hd};
+    if (hd == 256) {
+        const RingNewKv<256> kv{k_ring, v_ring, k_new, v_new, new_from, ring, n_kv, 0};
+        switch (G) {
+            case 1: prompt_attn_kernel<256, 1, 4><<<grid, 1 * 4 * 32, 0, s>>>(a, kv); break;
+            case 2: prompt_attn_kernel<256, 2, 4><<<grid, 2 * 4 * 32, 0, s>>>(a, kv); break;
+            case 4: prompt_attn_kernel<256, 4, 2><<<grid, 4 * 2 * 32, 0, s>>>(a, kv); break;
+            case 8: prompt_attn_kernel<256, 8, 1><<<grid, 8 * 1 * 32, 0, s>>>(a, kv); break;
+            default: return false;
+        }
+    } else {
+        const RingNewKv<512> kv{k_ring, v_ring, k_new, v_new, new_from, ring, n_kv, 0};
+        switch (G) {   // (MT 8 / G: 16 waves a block)
+            case 1: prompt_attn_ds_kernel<512, 1, 8><<<grid, 2 * 1 * 8 * 32, 0, s>>>(a, kv); break;
+            case 2: prompt_attn_ds_kernel<512, 2, 4><<<grid, 2 * 2 * 4 * 32, 0, s>>>(a, kv); break;
+            case 4: prompt_attn_ds_kernel<512, 4, 2><<<grid, 2 * 4 * 2 * 32, 0, s>>>(a, kv); break;
+            case 8: prompt_attn_ds_kernel<512, 8, 1><<<grid, 2 * 8 * 1 * 32, 0, s>>>(a, kv); break;
+            default: return false;
+        }
     }
     check("prompt_attn");
     if (ns > 1) {
-        w12::gqa_combine_kernel<HD><<<dim3((unsigned) n_head, (unsigned) T), HD, 0, s>>>(part, ns, max_splits, nullptr, 0,
-                                                                                     n_head, out, (int64_t) n_head * HD);
+        if (hd == 256)
+            w12::gqa_combine_kernel<256><<<dim3((unsigned) n_head, (unsigned) T), 256, 0, s>>>(part, ns, max_splits, nullptr, 0,
+                                                                                            n_head, out, (int64_t) n_head * hd);
+        else
+            w12::gqa_combine_kernel<512><<<dim3((unsigned) n_head, (unsigned) T), 512, 0, s>>>(part, ns, max_splits, nullptr, 0,
+                                                                                            n_head, out, (int64_t) n_head * hd);
         check("prompt_attn combine");
     }
     return true;
 #else
-    (void) q, (void) k_ring, (void) v_ring, (void) ring, (void) k_new, (void) v_new, (void) p0, (void) T, (void) n_head;
+    (void) q, (void) k_ring, (void) v_ring, (void) ring, (void) k_new, (void) v_new, (void) new_from, (void) p0, (void) T, (void) n_head;
     (void) n_kv, (void) hd, (void) window, (void) scale, (void) part, (void) max_splits, (void) ncu, (void) out, (void) s;
     return false;
 #endif
