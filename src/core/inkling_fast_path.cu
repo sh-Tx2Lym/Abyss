@@ -2229,6 +2229,7 @@ bool Glm5Model::ink_prompt_layer(int ia, int64_t p0, int T, const Hy4PromptIo& i
             for (int j = 0; j < 3; ++j) in[j] = B.mixo + (size_t) (swa ? 0 : j) * E;
             ins = (int64_t) nq * E;
         }
+        if (io.mark) io.mark(io.mark_ctx, "mx_attn", s);
         const auto control = [&](int c, const float* cur, int64_t cs, const float* msg, int64_t ms, float* out) -> bool {
             ik::ctrl_cat(cur, cs, msg, ms, E, tn, B.cat, s);
             if (!gemm32(io, Ly.down[c], Ly.bf[c][0], R, 2 * E, B.cat, 2 * E, B.lo, tn, s, err) ||
@@ -2245,6 +2246,7 @@ bool Glm5Model::ink_prompt_layer(int ia, int64_t p0, int T, const Hy4PromptIo& i
             for (int j = 0; j < 3; ++j) in[j] = B.cin[j];
             ins = E;
         }
+        if (io.mark) io.mark(io.mark_ctx, "mx_ctrl", s);
         for (int j = 0; j < nx && !normed; ++j) {
             ik::rms_rows(in[j], ins, gm[j], g.norm_eps, E, tn, B.xn[j], E, s);
             gb::f32_to_f16(B.xn[j], B.x16[j], (int64_t) tn * E, s);
@@ -2297,17 +2299,22 @@ bool Glm5Model::ink_prompt_layer(int ia, int64_t p0, int T, const Hy4PromptIo& i
         pre.add = !starts;
         float* xo = io.x + (size_t) t0 * E;
         if (!has_msgs && ik::mix_norm(rows_of(C.bl, C.bn, hout, t0, E), Ly.ffn_rq, 1, E, tn, B.mixo, 1, false,
-                                      &Ly.ffn_norm, g.norm_eps, &xo, nullptr, s, &pre))
+                                      &Ly.ffn_norm, g.norm_eps, &xo, nullptr, s, &pre)) {
+            if (io.mark) io.mark(io.mark_ctx, "mx_ffn_norm", s);
             continue;
+        }
         ik::mix(rows_of(C.bl, C.bn, hout, t0, E), Ly.ffn_rq, 1, E, tn, B.mixo, s, nullptr, &pre);
+        if (io.mark) io.mark(io.mark_ctx, "mx_ffn", s);
         const float* fin = B.mixo;
         if (has_msgs) {
             if (!control(3, fin, E, B.msgs + (size_t) 3 * E, 4 * (int64_t) E, B.cin[0])) return false;
             fin = B.cin[0];
         }
         ik::rms_rows(fin, E, Ly.ffn_norm, g.norm_eps, E, tn, xo, E, s);
+        if (io.mark) io.mark(io.mark_ctx, "mx_ffn_ctrl", s);
     }
     gb::f32_to_f16(io.x, io.x16, (int64_t) T * E, s);
+    if (io.mark) io.mark(io.mark_ctx, "mx_x16", s);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
         err = std::string("inkling prompt: ") + cudaGetErrorString(e);
