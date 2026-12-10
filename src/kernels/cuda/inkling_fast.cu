@@ -3012,6 +3012,23 @@ static bool w12_check() {
 }
 #endif
 
+#if defined(STRATA_INK_W12)
+// a block's 16-token tiles (G <= 3): G 3 8 (Inkling 2 Mini), G 1-2 2; STRATA_INK_W12_MT=2|4|8 (8 for G 3 only, else 4)
+// overrides.  More tiles a block share each K / V tile's loads, int8 decodes and V transposes: G 3 MT 2 -> 8 took
+// Inkling 2 Mini's prompt 1,653 -> 2,182 tok/s at 230K, 2,618 -> 2,951 at 66K, 2,874 -> 2,981 at 8K (RX 9070 XT,
+// --kv int8), KL 0.005 (the window layers' tiles start elsewhere: another order of the sums) (A27)
+static int w12_mt(int G) {
+    static const int env = [] {
+        const char* e = getenv("STRATA_INK_W12_MT");
+        const int m = e != nullptr ? std::atoi(e) : 0;
+        return m == 2 || m == 4 || m == 8 ? m : 0;
+    }();
+    if (G > 3) return 1;
+    const int m = env != 0 ? env : (G == 3 ? 8 : 2);
+    return G == 3 ? m : std::min(m, 4);
+}
+#endif
+
 bool attn_prompt_on() {
 #if defined(STRATA_INK_W12)
     return tc_env() && w12_cus() > 0;
@@ -3032,7 +3049,7 @@ bool attn_prompt(const float* q, int64_t qs, const float* r, int64_t rs, const f
     const int ncu = w12_cus();
     if (ncu == 0) return false;
     const int G = n_head / n_head_kv;
-    const int MT = G <= 3 ? 2 : 1;
+    const int MT = w12_mt(G);
     const int BQ = 16 * MT;
     const int nb = (T + BQ - 1) / BQ;
     // the key splits: the blocks fill the GPU twice over, a split 4 tiles at the least (attn_tc_kernel's rule)
@@ -3049,9 +3066,9 @@ bool attn_prompt(const float* q, int64_t qs, const float* r, int64_t rs, const f
         InkKv<0>{(const __half*) kc, (const __half*) vc, ring, n_head_kv, 0}, bias); } while (0)
 #define INK_W12(GG, MM) do { if (w12_qsplit()) INK_W12Q(GG, MM, true); else INK_W12Q(GG, MM, false); } while (0)
     switch (G) {
-        case 1: INK_W12(1, 2); break;
-        case 2: INK_W12(2, 2); break;
-        case 3: INK_W12(3, 2); break;
+        case 1: if (MT >= 4) INK_W12(1, 4); else INK_W12(1, 2); break;
+        case 2: if (MT >= 4) INK_W12(2, 4); else INK_W12(2, 2); break;
+        case 3: if (MT == 8) INK_W12(3, 8); else if (MT == 4) INK_W12(3, 4); else INK_W12(3, 2); break;
         case 4: INK_W12(4, 1); break;
         case 6: INK_W12(6, 1); break;
         default: return false;
