@@ -25,6 +25,7 @@
 #include "strata/core/glm_model.hpp"
 #include "strata/kernels/gemma4_fast.hpp"
 #include "strata/kernels/glm_fast.hpp"
+#include "strata/kernels/head_prep_rows.hpp"
 
 #include <cuda_runtime.h>
 
@@ -39,6 +40,7 @@ namespace strata::core {
 
 namespace gf = strata::kernels::glmf;
 namespace gk = strata::kernels::gem4;
+namespace hp = strata::kernels::hprep;
 
 // gemma4's per-layer weights beyond FastState::Layer's, its scratch and RoPE tables (FastState::gem4)
 struct Gem4 {
@@ -279,11 +281,11 @@ bool Glm5Model::fast_gem4_layers(int64_t p, std::string& err) {
         if (!gf::mv(j, nj, s)) { err = "gemma4: the attention projections"; return false; }
         if (F->prof_on) F->mark("gem4_qkv");
         float2* cs = swa ? G.cs_swa : G.cs;
-        if (il == (swa ? G.first_swa : G.first)) gk::rope_table(p, swa ? G.freq_swa : G.freq, HD / 2, cs, s);
-        const int64_t row = swa ? p % Ly.lag_ring : p;
-        const size_t ro = (size_t) row * KV * HD;
-        gk::head_prep(G.qraw, G.kraw, L.v_is_k ? G.kraw : G.vraw, Ly.q_norm, Ly.k_norm, g.norm_eps, H, KV, HD, cs, G.qr,
-                      Ly.kc + ro, Ly.vc + ro, s);
+        if (il == (swa ? G.first_swa : G.first)) hp::rope_rows(swa ? G.freq_swa : G.freq, HD / 2, p, 1, cs, s);
+        // (the part's one row: the ring row p % lag_ring - a full layer's ring is the context)
+        const hp::Rows hr{G.qraw, 0, G.kraw, 0, L.v_is_k ? G.kraw : G.vraw, 0, Ly.q_norm, Ly.k_norm, nullptr, g.norm_eps,
+                          H, KV, HD, cs, p, 1, Ly.lag_ring, Ly.kc, Ly.vc, G.qr, 0};
+        if (!hp::head_prep_rows(hr, s)) { err = "gemma4: the head prep"; return false; }
         const int64_t n = swa ? std::min<int64_t>(p + 1, Ly.lag_ring) : p + 1;
         gk::attend(G.qr, Ly.kc, Ly.vc, n, H, KV, HD, 1.0f, G.att, G.ao, s);
         if (F->prof_on) F->mark("gem4_attend");
@@ -319,7 +321,7 @@ bool Glm5Model::fast_gem4_layers(int64_t p, std::string& err) {
     gf::rms_q8(state_, nullptr, nw->second, g.norm_eps, E, F->head_x, F->head_xq, s);
     if (F->prof_on) F->mark("gem4_head");
     if (dumps) gem_dump(s, "result_norm", 0, F->head_x, E);
-    if (gk::launch_errors() != 0) {
+    if (gk::launch_errors() != 0 || hp::launch_errors() != 0) {
         err = "gemma4: a kernel launch failed";
         return false;
     }

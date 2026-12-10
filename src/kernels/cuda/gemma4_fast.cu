@@ -54,46 +54,6 @@ __device__ __forceinline__ float block_max(float v, float* sred) {
     return t;
 }
 
-__global__ void rope_table_kernel(int64_t pos, const double* __restrict__ freq, int n_pairs, float2* __restrict__ cs) {
-    const int j = blockIdx.x * blockDim.x + threadIdx.x;
-    if (j >= n_pairs) return;
-    const double a = (double) pos * freq[j];
-    cs[j] = make_float2((float) cos(a), (float) sin(a));
-}
-
-// block b, HD threads (a dim each): b < n_head q head b, < n_head + n_kv KV head b - n_head's key, else its value
-template <int HD>
-__global__ void __launch_bounds__(HD) head_prep_kernel(const float* __restrict__ q, const float* __restrict__ k,
-                                                       const float* __restrict__ v, const float* __restrict__ q_norm,
-                                                       const float* __restrict__ k_norm, float eps, int n_head, int n_kv,
-                                                       const float2* __restrict__ cs, float* __restrict__ q_out,
-                                                       uint16_t* __restrict__ kc_row, uint16_t* __restrict__ vc_row) {
-    __shared__ float sv[HD];
-    __shared__ float sred[32];
-    const int b = blockIdx.x, d = threadIdx.x;
-    const int kind = b < n_head ? 0 : b < n_head + n_kv ? 1 : 2;
-    const int h = kind == 0 ? b : kind == 1 ? b - n_head : b - n_head - n_kv;
-    const float* src = kind == 0 ? q : kind == 1 ? k : v;
-    const float x = src[(size_t) h * HD + d];
-    const float ss = block_sum(x * x, sred);
-    const float inv = 1.0f / sqrtf(ss / (float) HD + eps);
-    const float* w = kind == 0 ? q_norm : kind == 1 ? k_norm : nullptr;
-    const float y = w != nullptr ? x * inv * w[d] : x * inv;
-    if (kind == 2) {
-        vc_row[(size_t) h * HD + d] = __half_as_ushort(__float2half(y));
-        return;
-    }
-    sv[d] = y;
-    __syncthreads();
-    constexpr int H2 = HD / 2;
-    const float2 c = cs[d < H2 ? d : d - H2];
-    const float o = d < H2 ? y * c.x - sv[d + H2] * c.y : y * c.x + sv[d - H2] * c.y;
-    if (kind == 0)
-        q_out[(size_t) h * HD + d] = o;
-    else
-        kc_row[(size_t) h * HD + d] = __half_as_ushort(__float2half(o));
-}
-
 constexpr int kScoreWarps = 8, kKeysPerWarp = 8, kKeysPerBlock = kScoreWarps * kKeysPerWarp;
 
 // grid (n_kv, key blocks): the scores of a KV head's q heads (G) for the block's keys; sc [n_head][n]
@@ -249,27 +209,6 @@ __global__ void scale_kernel(float* x, float a, int n) {
 }
 
 }  // namespace
-
-void rope_table(int64_t pos, const double* freq, int n_pairs, float2* cs, cudaStream_t s) {
-    rope_table_kernel<<<(n_pairs + 255) / 256, 256, 0, s>>>(pos, freq, n_pairs, cs);
-    check("rope_table");
-}
-
-void head_prep(const float* q, const float* k, const float* v, const float* q_norm, const float* k_norm, float eps,
-               int n_head, int n_kv, int hd, const float2* cs, float* q_out, uint16_t* kc_row, uint16_t* vc_row,
-               cudaStream_t s) {
-    const int blocks = n_head + 2 * n_kv;
-    if (hd == 256)
-        head_prep_kernel<256><<<blocks, 256, 0, s>>>(q, k, v, q_norm, k_norm, eps, n_head, n_kv, cs, q_out, kc_row, vc_row);
-    else if (hd == 512)
-        head_prep_kernel<512><<<blocks, 512, 0, s>>>(q, k, v, q_norm, k_norm, eps, n_head, n_kv, cs, q_out, kc_row, vc_row);
-    else {
-        g_errors.fetch_add(1);
-        std::fprintf(stderr, "gemma4_fast head_prep: head_dim %d (256 / 512 only)\n", hd);
-        return;
-    }
-    check("head_prep");
-}
 
 size_t attend_floats(int n_head, int hd, int64_t n) {
     const int64_t splits = (n + pv_per(n) - 1) / pv_per(n);
