@@ -1,11 +1,11 @@
 """tools/vision/glm5next_to_glm5v.py - setup's GLM-5.3-Flash mmproj ("glm5next", glm5next_mmproj.py) with llama.cpp's
-own header ("glm5v", llama.cpp b11870's Glm5NextVisionModel conversion), for the unpatched strata-vision of
+own header ("glm5v", llama.cpp's Glm5NextVisionModel conversion, b11870 and later), for the unpatched strata-vision of
 build_hip.sh (A39 fork, 2026-12-11).  Tensors are copied as-is; three keys change:
   clip.projector_type glm5next -> glm5v
   clip.vision.ffn_clamp -> clip.vision.swiglu_clamp
   clip.vision.image_{min,max}_tokens -> clip.vision.image_{min,max}_pixels (x (14*2)^2, single-frame pixels)
 
-    python glm5next_to_glm5v.py third_party/llama.cpp-b11870/gguf-py mmproj-GLM-5.3-Flash-F16.gguf \
+    python glm5next_to_glm5v.py third_party/llama.cpp-b12977/gguf-py mmproj-GLM-5.3-Flash-F16.gguf \
         mmproj-GLM-5.3-Flash-F16-glm5v.gguf
 """
 import sys

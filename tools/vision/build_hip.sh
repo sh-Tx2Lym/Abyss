@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # tools/vision/build_hip.sh - strata-vision on an AMD GPU (ggml-hip) for the models setup leaves text-only on HIP
-# (A39 fork, 2026-12-09; one build since 2026-12-11).
+# (A39 fork, 2026-12-09; one build since 2026-12-11, llama.cpp b12977 since the same evening for Inkling 2).
 #
-#   build-vision-hip  llama.cpp b11870, unpatched: DeepSeek V4.1 ("deepseek41v"), GLM-5.3-Flash ("glm5v", llama.cpp's
-#                     own GLM-5.3 tower) and Gemma 4 ("gemma4v").  setup's pinned commit stays the engine's ggml only.
+#   build-vision-hip  llama.cpp b12977, unpatched: DeepSeek V4.1 ("deepseek41v"), GLM-5.3-Flash ("glm5v", llama.cpp's
+#                     own GLM-5.3 tower), Gemma 4 ("gemma4v"), Ornith-1.5 ("qwen3vl_merger") and Inkling 2 ("inkling2v",
+#                     not in b11870 - with "gpu": false the CPU encoder of Inkling 2 Small, A-43).  setup's pinned commit stays
+#                     the engine's ggml only.  A model file llama.cpp cannot open: vocab_gguf.py (its tokenizer, n_embd).
 #
 # GLM-5.3-Flash needs the mmproj with llama.cpp's header: setup's "glm5next" file (glm5next_mmproj.py, made for
 # glm5next_patch.py on the pinned commit) goes through glm5next_to_glm5v.py once - same tensors, three keys renamed.
@@ -22,7 +24,7 @@ cd "$(dirname "$0")/../.."
 ROOT=$PWD
 TP=$ROOT/third_party
 GPU_TARGETS=${GPU_TARGETS:-gfx1201}
-TAG=b11870
+TAG=b12977
 LLAMA=$TP/llama.cpp-$TAG
 B=$ROOT/build-vision-hip
 export HIPCXX=${HIPCXX:-/opt/rocm/llvm/bin/clang} ROCM_PATH=${ROCM_PATH:-/opt/rocm}
@@ -37,7 +39,8 @@ if [ ! -f "$LLAMA/ggml/CMakeLists.txt" ]; then
 fi
 
 stamp=$( { echo "$GPU_TARGETS $LLAMA"; cat tools/vision/CMakeLists.txt tools/vision/strata_vision.cpp \
-           "$LLAMA/tools/mtmd/clip.cpp"; } | sha256sum | cut -c1-16)
+           $(ls "$LLAMA"/tools/mtmd/clip.cpp "$LLAMA"/src/models/clip.cpp 2>/dev/null); } | sha256sum | cut -c1-16)
+# (clip.cpp is in tools/mtmd/ up to b11870 and in src/models/ in b12977)
 if [ -z "${FORCE:-}" ] && [ -x "$B/bin/strata-vision" ] && [ "$(cat "$B/.stamp" 2>/dev/null)" = "$stamp" ]; then
     echo "== up to date ($B/bin/strata-vision)"; exit 0
 fi
@@ -47,8 +50,8 @@ cmake -S tools/vision -B "$B" -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLAMA_DIR="$
       -DGGML_HIP=ON -DGPU_TARGETS="$GPU_TARGETS" -DAMDGPU_TARGETS="$GPU_TARGETS" -DCMAKE_PREFIX_PATH="$ROCM_PATH" \
       > "$B/configure.log" 2>&1 || { tail -30 "$B/configure.log"; exit 1; }
 cmake --build "$B" --target strata-vision -j "$(nproc)" > "$B/build.log" 2>&1 || { tail -30 "$B/build.log"; exit 1; }
-for p in deepseek41v glm5v gemma4v; do
+for p in deepseek41v glm5v gemma4v qwen3vl_merger inkling2v; do
     grep -aq "$p" "$B/bin/strata-vision" || { echo "$p is not in the binary" >&2; exit 1; }
 done
 echo "$stamp" > "$B/.stamp"
-echo "== ok ($B/bin/strata-vision: deepseek41v glm5v gemma4v)"
+echo "== ok ($B/bin/strata-vision: deepseek41v glm5v gemma4v qwen3vl_merger inkling2v)"
