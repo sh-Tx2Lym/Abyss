@@ -1,63 +1,54 @@
 #!/usr/bin/env bash
 # tools/vision/build_hip.sh - strata-vision on an AMD GPU (ggml-hip) for the models setup leaves text-only on HIP
-# (A39 fork, 2026-12-09).  Two builds, because no single llama.cpp reads both projectors:
+# (A39 fork, 2026-12-09; one build since 2026-12-11).
 #
-#   build-vision-hip-glm  llama.cpp at setup.py's LLAMA_CPP_COMMIT + glm5next_patch.py + hy4v_patch.py (GLM-5.3-Flash;
-#                         the patches do not apply to newer clip.cpp)
-#   build-vision-hip-v41  llama.cpp b11870 (DeepSeek V4.1's "deepseek41v" projector; the pinned commit knows only
-#                         V4's "deepseek4v")
+#   build-vision-hip  llama.cpp b11870, unpatched: DeepSeek V4.1 ("deepseek41v"), GLM-5.3-Flash ("glm5v", llama.cpp's
+#                     own GLM-5.3 tower) and Gemma 4 ("gemma4v").  setup's pinned commit stays the engine's ggml only.
+#
+# GLM-5.3-Flash needs the mmproj with llama.cpp's header: setup's "glm5next" file (glm5next_mmproj.py, made for
+# glm5next_patch.py on the pinned commit) goes through glm5next_to_glm5v.py once - same tensors, three keys renamed.
+# llama.cpp places a GLM-5.3 picture on a ceil-aligned canvas with padding where the patch resized it (GLM-4V's way),
+# so the same picture gives a few more tokens; the encoder itself matches (cosine per row, mean 0.9997, on 28-aligned
+# pictures).  notes/bench/a39-vision-1build-2026-12-11 (all questions right on GLM and Gemma 4).
 #
 # Run inside the ROCm container from the source root (idempotent: fetches what is missing, rebuilds only when the
 # sources or the GPU target changed):
 #   docker compose --profile abyss run --rm --no-deps -T --entrypoint bash abyss -lc tools/vision/build_hip.sh
 #   (GPU_TARGETS=gfx1201 by default; FORCE=1 rebuilds anyway)
-# Config: "vision": {"exe": "/opt/abyss/build-vision-hip-<glm|v41>/bin/strata-vision", ..., "gpu": true} and, on a
-# 16 GB card, env STRATA_GLM_VISION_MARGIN=0 so the engine lends the encoder its pool tail on demand.
+# Config: "vision": {"exe": "/opt/abyss/build-vision-hip/bin/strata-vision", ..., "gpu": true} and, on a 16 GB card,
+# env STRATA_GLM_VISION_MARGIN=0 so the engine lends the encoder its pool tail on demand.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
 TP=$ROOT/third_party
 GPU_TARGETS=${GPU_TARGETS:-gfx1201}
-V41_TAG=b11870
-PIN=$(sed -n 's/^LLAMA_CPP_COMMIT = "\([0-9a-f]*\)"/\1/p' setup.py)
-[ -n "$PIN" ] || { echo "LLAMA_CPP_COMMIT not found in setup.py" >&2; exit 1; }
+TAG=b11870
+LLAMA=$TP/llama.cpp-$TAG
+B=$ROOT/build-vision-hip
 export HIPCXX=${HIPCXX:-/opt/rocm/llvm/bin/clang} ROCM_PATH=${ROCM_PATH:-/opt/rocm}
 
-fetch() {   # fetch <dir> <zip url>: unpack a GitHub archive into <dir> unless it is there
-    local dir=$1 url=$2
-    [ -f "$dir/ggml/CMakeLists.txt" ] && return 0
-    echo "== fetching $url"
-    local tmp; tmp=$(mktemp -d "$TP/_fetch.XXXX")
-    curl -L --fail -sS -o "$tmp/src.zip" "$url"
+if [ ! -f "$LLAMA/ggml/CMakeLists.txt" ]; then
+    echo "== fetching llama.cpp $TAG"
+    mkdir -p "$TP"
+    tmp=$(mktemp -d "$TP/_fetch.XXXX")
+    curl -L --fail -sS -o "$tmp/src.zip" "https://github.com/ggml-org/llama.cpp/archive/refs/tags/$TAG.zip"
     unzip -q "$tmp/src.zip" -d "$tmp/x"
-    rm -rf "$dir"; mv "$tmp/x"/* "$dir"; rm -rf "$tmp"
-}
+    rm -rf "$LLAMA"; mv "$tmp/x"/* "$LLAMA"; rm -rf "$tmp"
+fi
 
-build() {   # build <name> <llama dir> <projector that must be in the binary>
-    local name=$1 llama=$2 proj=$3 b=$ROOT/build-vision-hip-$1
-    local stamp
-    stamp=$( { echo "$GPU_TARGETS $llama"; cat tools/vision/CMakeLists.txt tools/vision/strata_vision.cpp \
-               tools/vision/glm5next_patch.py tools/vision/hy4v_patch.py tools/vision/glm5next/* \
-               "$llama/tools/mtmd/clip.cpp"; } | sha256sum | cut -c1-16)
-    if [ -z "${FORCE:-}" ] && [ -x "$b/bin/strata-vision" ] && [ "$(cat "$b/.stamp" 2>/dev/null)" = "$stamp" ]; then
-        echo "== $name: up to date ($b/bin/strata-vision)"; return 0
-    fi
-    echo "== $name: building ($llama, $GPU_TARGETS)"
-    mkdir -p "$b"
-    cmake -S tools/vision -B "$b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLAMA_DIR="$llama" \
-          -DGGML_HIP=ON -DGPU_TARGETS="$GPU_TARGETS" -DAMDGPU_TARGETS="$GPU_TARGETS" -DCMAKE_PREFIX_PATH="$ROCM_PATH" \
-          > "$b/configure.log" 2>&1 || { tail -30 "$b/configure.log"; return 1; }
-    cmake --build "$b" --target strata-vision -j "$(nproc)" > "$b/build.log" 2>&1 || { tail -30 "$b/build.log"; return 1; }
-    grep -aq "$proj" "$b/bin/strata-vision" || { echo "$name: $proj is not in the binary" >&2; return 1; }
-    echo "$stamp" > "$b/.stamp"
-    echo "== $name: ok ($b/bin/strata-vision, $proj)"
-}
-
-mkdir -p "$TP"
-fetch "$TP/llama.cpp" "https://github.com/ggml-org/llama.cpp/archive/$PIN.zip"
-fetch "$TP/llama.cpp-$V41_TAG" "https://github.com/ggml-org/llama.cpp/archive/refs/tags/$V41_TAG.zip"
-PY=$ROOT/.venv/bin/python; [ -x "$PY" ] || PY=python3
-"$PY" tools/vision/glm5next_patch.py "$TP/llama.cpp"   # (both patches are idempotent)
-"$PY" tools/vision/hy4v_patch.py "$TP/llama.cpp"
-build glm "$TP/llama.cpp" glm5next
-build v41 "$TP/llama.cpp-$V41_TAG" deepseek41v
+stamp=$( { echo "$GPU_TARGETS $LLAMA"; cat tools/vision/CMakeLists.txt tools/vision/strata_vision.cpp \
+           "$LLAMA/tools/mtmd/clip.cpp"; } | sha256sum | cut -c1-16)
+if [ -z "${FORCE:-}" ] && [ -x "$B/bin/strata-vision" ] && [ "$(cat "$B/.stamp" 2>/dev/null)" = "$stamp" ]; then
+    echo "== up to date ($B/bin/strata-vision)"; exit 0
+fi
+echo "== building ($LLAMA, $GPU_TARGETS)"
+mkdir -p "$B"
+cmake -S tools/vision -B "$B" -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLAMA_DIR="$LLAMA" \
+      -DGGML_HIP=ON -DGPU_TARGETS="$GPU_TARGETS" -DAMDGPU_TARGETS="$GPU_TARGETS" -DCMAKE_PREFIX_PATH="$ROCM_PATH" \
+      > "$B/configure.log" 2>&1 || { tail -30 "$B/configure.log"; exit 1; }
+cmake --build "$B" --target strata-vision -j "$(nproc)" > "$B/build.log" 2>&1 || { tail -30 "$B/build.log"; exit 1; }
+for p in deepseek41v glm5v gemma4v; do
+    grep -aq "$p" "$B/bin/strata-vision" || { echo "$p is not in the binary" >&2; exit 1; }
+done
+echo "$stamp" > "$B/.stamp"
+echo "== ok ($B/bin/strata-vision: deepseek41v glm5v gemma4v)"
