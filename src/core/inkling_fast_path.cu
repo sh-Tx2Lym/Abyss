@@ -415,6 +415,31 @@ void Glm5Model::ink_bind(int il, std::string& missing) {
     }
 }
 
+// the dense tier (glm_prefill.cu, DenseTier): every pointer of physical layer il's Ink::Layer - the tier moves the ones
+// into the layers' rows to its layer buffer while the layer runs in a prompt, the rest it leaves as they are
+bool Glm5Model::ink_dt_layer(int il, std::vector<uintptr_t*>& ref, std::pair<const void*, size_t>& raw) {
+    if (fast_ == nullptr || fast_->ink == nullptr || il < 0 || (size_t) il >= fast_->ink->L.size()) return false;
+    Ink::Layer& Ly = fast_->ink->L[(size_t) il];
+    const auto f = [&](auto& p) {
+        static_assert(sizeof(p) == sizeof(uintptr_t), "a layer field the tier moves is a pointer");
+        ref.push_back(reinterpret_cast<uintptr_t*>(&p));
+    };
+    for (WSlot* w : {&Ly.q, &Ly.k, &Ly.v, &Ly.o, &Ly.gate, &Ly.rel, &Ly.sink, &Ly.kcp, &Ly.vcp}) {
+        f(w->f32);
+        f(w->q);
+    }
+    for (const float** p : {&Ly.attn_norm, &Ly.qn, &Ly.kn, &Ly.vn, &Ly.q_clip, &Ly.rel_bias, &Ly.rel_clip, &Ly.k_conv,
+                            &Ly.v_conv, &Ly.post_conv, &Ly.ffn_conv, &Ly.attn_rq, &Ly.ffn_rq, &Ly.ffn_norm, &Ly.msg_q})
+        f(*p);
+    for (int c = 0; c < kCtrl; ++c) {
+        f(Ly.down[c]);
+        f(Ly.gain[c]);
+        f(Ly.forget[c]);
+    }
+    raw = {&Ly, sizeof Ly};
+    return true;
+}
+
 // ---------------------------------------------------------------- the slots and the scratch
 bool Glm5Model::ink_alloc(size_t& bytes_out, bool place, uint8_t*& at_out, std::string& err) {
     (void) bytes_out;
