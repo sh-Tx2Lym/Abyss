@@ -4966,9 +4966,14 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         S->mark("hc", s);
         dump_row("attn_norm-" + std::to_string(il), S->x, E);
 
-        // ---- the mixer, in sub-batches of S->sub tokens (the recurrences carry their state across)
-        for (int t0 = 0; t0 < T; t0 += S->sub) {
-            const int tn = std::min(S->sub, T - t0);
+        // ---- the mixer, in sub-batches of S->sub tokens (the recurrences carry their state across); gemma4 with images
+        // (A40): a sub-batch ends before an image's run rather than inside it (its window layers' rows see the whole run)
+        for (int t0 = 0, tn = 0; t0 < T; t0 += tn) {
+            tn = std::min(S->sub, T - t0);
+            if (g.gem4 && has_image_rows() && t0 + tn < T && is_image_pos(p0 + t0 + tn) && is_image_pos(p0 + t0 + tn - 1)) {
+                const int st = (int) (image_run_start(p0 + t0 + tn) - p0);
+                if (st > t0) tn = st - t0;   // (a run longer than the sub-batch: gem4_prompt_mixer refuses it)
+            }
             const float* xs = S->x + (size_t) t0 * E;
             const uint16_t* x16 = S->x16 + (size_t) t0 * E;
             float* mixer = S->mixer + (size_t) t0 * E;
@@ -7983,6 +7988,21 @@ bool Glm5Model::prefill_run(const std::vector<int32_t>& tokens, std::string& err
     for (int64_t x = 0; x < cut; x += Tc) cs.push_back(x);
     for (int64_t x = cut; x < n; x += Tc) cs.push_back(x);
     cs.push_back(n);
+    // gemma4 with images (A40): a chunk ends before an image's run rather than inside it (its window layers' rows see
+    // the whole run: prefill_half's sub-batches keep it together); no chunk longer than Tc (gemma4 takes no cut)
+    if (g.gem4 && has_image_rows() && cut == 0) {
+        cs.clear();
+        for (int64_t x = 0; x < n;) {
+            cs.push_back(x);
+            int64_t e = std::min<int64_t>(x + Tc, n);
+            if (e < n && is_image_pos(pos_start + e) && is_image_pos(pos_start + e - 1)) {
+                const int64_t st = image_run_start(pos_start + e) - pos_start;
+                if (st > x) e = st;
+            }
+            x = e;
+        }
+        cs.push_back(n);
+    }
     const int nc = (int) cs.size() - 1;
     const auto chunk_len = [&](int c) { return (int) (cs[(size_t) c + 1] - cs[(size_t) c]); };
     if (cut > 0 && getenv("STRATA_GLM_PREFILL_VERBOSE") != nullptr)

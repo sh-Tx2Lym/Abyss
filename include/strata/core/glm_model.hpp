@@ -1470,6 +1470,25 @@ public:
     void set_image_rows(std::vector<int64_t> positions, std::vector<float> rows) {
         img_pos_ = std::move(positions);
         img_rows_ = std::move(rows);
+        // gemma4 (A40): both paths scale the embedding by sqrt(n_embd) after the rows are placed, but an image's rows
+        // go in unscaled (HF masked_scatter after the scaled lookup; llama.cpp's ubatch.token ? sqrt : 1) - so stored
+        // divided by it here
+        if (g_.gem4 && g_.gem_emb_scale > 0.0f)
+            for (float& v : img_rows_) v /= g_.gem_emb_scale;
+    }
+    /// gemma4 (A40): the last position row p's window-layer attention may see - an image's run of rows sees the whole
+    /// run (HF's use_bidirectional_attention "vision": the sliding layers AND(window, OR(causal, same image)); the full
+    /// layers stay causal), any other row itself
+    int64_t image_run_end(int64_t p) const {
+        if (!is_image_pos(p)) return p;
+        while (is_image_pos(p + 1)) ++p;
+        return p;
+    }
+    /// ... and where that run starts
+    int64_t image_run_start(int64_t p) const {
+        if (!is_image_pos(p)) return p;
+        while (is_image_pos(p - 1)) --p;
+        return p;
     }
     /// Is position p an image row (V4.1: its router bias is exp_probs_b_vl and it gets no Engram)?  False at once when
     /// the request has no image.

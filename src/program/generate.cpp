@@ -2538,9 +2538,15 @@ static void glm_image_rows(strata::core::Glm5Model& model, const std::vector<int
     // positions (no rotary: relative logits and a log-position scale on the 1-D cell) - they only replace the embeddings
     // (without token_embd_norm: HF scatters the image features after the norm; ink_image_rows_raw)
     constexpr int64_t kInkImageToken = 200054;
+    // gem4 (Gemma 4, A40): <|image|> 258880 a row (config.json image_token_id) between <|image> and <image|>; the rows
+    // take the text's own positions (plain RoPE), unscaled (Glm5Model::set_image_rows), and an image's run sees itself
+    // whole on the window layers (gemma4_fast_path.cu)
+    constexpr int64_t kGem4ImageToken = 258880;
     const bool img_ling = model.geometry().ling;
-    const bool img_mrope = (model.geometry().qwen35() && !model.geometry().v41) || model.geometry().is_hy4();
+    const bool img_mrope = (model.geometry().qwen35() && !model.geometry().v41 && !model.geometry().gem4) ||
+                           model.geometry().is_hy4();
     const int64_t image_token = model.geometry().v41 ? kV41ImageToken : model.geometry().is_hy4() ? kHy4ImageToken
+                                : model.geometry().gem4 ? kGem4ImageToken
                                 : model.geometry().ink ? kInkImageToken
                                 : img_ling ? kLingImageToken : img_mrope ? kQwenImageToken : kGlmImageToken;
     const int64_t E = model.geometry().is_hy4() ? model.geometry().hy_dim : model.geometry().n_embd;

@@ -73,6 +73,10 @@ struct GpArgs {
     int max_splits;
     float* out;
     int64_t os;
+    // A40 (gqa_prompt_d only): nullptr = causal; else [T] - row t's last visible key position (>= p0 + t, never
+    // decreasing in t, < p0 + T): Gemma 4's image runs see their whole run on the window layers.  The window's
+    // lower end stays the row's own (pt - window + 1)
+    const int* qhi = nullptr;
 };
 
 // SINK false: no sink logit (a.sink not read; Gemma 4's), true: a.sink's (Inkling's)
@@ -85,7 +89,9 @@ __device__ __forceinline__ void gqa_prompt_d(const GpArgs& a, const Kv& kv, Bias
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, hi = lane >> 4, n = lane & 15;
     const int g = warp % G, mt = warp / G, h = kvh * G + g;
     const int tf = blockIdx.x * BQ, tl = min(a.T, tf + BQ) - 1;
-    const int pf = (int) a.p0 + tf, pl = (int) a.p0 + tl;
+    const int pf = (int) a.p0 + tf;
+    // pl: the block's last key (causal: its last token; qhi: that token's bound - qhi never decreases)
+    const int pl = a.qhi != nullptr ? a.qhi[tl] : (int) a.p0 + tl;
     const int window = a.window;
     const int lo = window > 0 ? max(pf - window + 1, 0) : 0;
     const int ntile = (pl - lo + BK) / BK;
@@ -94,8 +100,11 @@ __device__ __forceinline__ void gqa_prompt_d(const GpArgs& a, const Kv& kv, Bias
     const int wt = tf + mt * 16;
     const bool wact = wt <= tl;
     const int wp0 = (int) a.p0 + wt, wp1 = (int) a.p0 + min(wt + 15, tl);
+    // the wave's keys' upper ends: kh0 its first token's bound (the least), kh1 its last token's (the most)
+    const int kh0 = a.qhi != nullptr ? a.qhi[min(wt, tl)] : wp0, kh1 = a.qhi != nullptr ? a.qhi[min(wt + 15, tl)] : wp1;
     const int t = wt + n, tc = min(t, tl);   // the lane's token (tc: clamped for the loads)
     const int pt = (int) a.p0 + t;
+    const int ph = a.qhi != nullptr ? (t <= tl ? a.qhi[t] : pt) : pt;   // the lane's last visible key
     // QS: q as FP16 + its remainder (x 2^11 into FP16's normal range), a second WMMA a step - about F32's q
     h8 qf[DS], ql[QS ? DS : 1];
     {
@@ -140,8 +149,8 @@ __device__ __forceinline__ void gqa_prompt_d(const GpArgs& a, const Kv& kv, Bias
             }
         }
         __syncthreads();
-        // the wave's keys: wp1 at the most, wp0 - window + 1 at the least
-        if (!(wact && j0 <= wp1 && (window <= 0 || j1 >= wp0 - window + 1))) continue;
+        // the wave's keys: kh1 at the most (causal: wp1), wp0 - window + 1 at the least
+        if (!(wact && j0 <= kh1 && (window <= 0 || j1 >= wp0 - window + 1))) continue;
         f8 s[KB];
 #pragma unroll
         for (int kb = 0; kb < KB; ++kb) {
@@ -157,7 +166,8 @@ __device__ __forceinline__ void gqa_prompt_d(const GpArgs& a, const Kv& kv, Bias
             }
         }
         // the bias, the mask (causal, the window) unless every key is visible to every token of the wave
-        const bool all = j1 <= wp0 && (window <= 0 || j0 >= wp1 - window + 1);
+        // (qhi: a key past the row is an image run's - no bias there, the policies take distances >= 0)
+        const bool all = j1 <= kh0 && (window <= 0 || j0 >= wp1 - window + 1);
         const bool bt = bias.tile(wp0 - j1);
         float x = -INFINITY;
 #pragma unroll
@@ -166,8 +176,8 @@ __device__ __forceinline__ void gqa_prompt_d(const GpArgs& a, const Kv& kv, Bias
             for (int i = 0; i < 8; ++i) {
                 const int j = j0 + 16 * kb + 8 * hi + i;
                 float v = s[kb][i];
-                if (!all && (j > pt || (window > 0 && j <= pt - window))) v = -INFINITY;
-                else if (bt) v += bias.at(pt - j);
+                if (!all && (j > ph || (window > 0 && j <= pt - window))) v = -INFINITY;
+                else if (bt && j <= pt) v += bias.at(pt - j);
                 s[kb][i] = v;
                 x = fmaxf(x, v);
             }

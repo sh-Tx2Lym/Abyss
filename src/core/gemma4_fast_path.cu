@@ -75,6 +75,11 @@ struct Gem4 {
     float* dpart = nullptr;   // (the decode attention's split rows: the part gqad::attend, A40)
     int dmax = 0;
     int kv = 0;   // --kv int8 (STRATA_GLM_KV_Q35=2, A40): the full layers' caches int8 (kv8_rows.cuh), the rings FP16
+    // images (A40): a prompt sub-batch's rows' last visible key on the window layers (prompt_attn's qhi), the device
+    // copy (owned) and the host's last upload (the window layers of a sub-batch share it)
+    int* qhi_d = nullptr;
+    int qhi_cap = 0;
+    std::vector<int> qhi_h;
 };
 
 namespace {
@@ -280,6 +285,7 @@ bool Glm5Model::gem4_alloc(std::string& err) {
 void Glm5Model::gem4_free() {
     if (fast_ == nullptr || fast_->gem4 == nullptr) return;
     for (void* p : fast_->gem4->owned) cudaFree(p);
+    if (fast_->gem4->qhi_d != nullptr) cudaFree(fast_->gem4->qhi_d);
     if (qwen35_state_ != nullptr && !fast_->gem4->owned.empty() && qwen35_state_ == fast_->gem4->owned[0]) qwen35_state_ = nullptr;
     delete fast_->gem4;
     fast_->gem4 = nullptr;
@@ -532,13 +538,49 @@ bool Glm5Model::gem4_prompt_mixer(int il, int64_t p0, int tn, const uint16_t* x1
     mark("gem4_qkv");
     hp::rope_rows(swa ? G.freq_swa : G.freq, HD / 2, p0, tn, B.cs, s);
     const float* vsrc = L.v_is_k ? B.k : B.v;
+    // images (A40): the window layers' rows of an image run see the whole run (HF's "vision" bidirectional mask; the
+    // full layers stay causal).  The prompt path keeps a run inside one sub-batch (gem4_sub_cut); STRATA_GEM4_IMG_BIDIR=0:
+    // causal (the check)
+    const int* qhi = nullptr;
+    static const bool bidir = [] { const char* v = getenv("STRATA_GEM4_IMG_BIDIR"); return v == nullptr || std::atoi(v) != 0; }();
+    if (swa && bidir && has_image_rows()) {
+        bool any = false;
+        for (int t = 0; t < tn && !any; ++t) any = is_image_pos(p0 + t);
+        if (any) {
+            std::vector<int> h((size_t) tn);
+            for (int t = 0; t < tn; ++t) {
+                const int64_t e = image_run_end(p0 + t);
+                if (e >= p0 + tn || (t == 0 && image_run_start(p0) < p0)) {
+                    err = "gemma4: an image's rows cross a prompt sub-batch";
+                    return false;
+                }
+                h[(size_t) t] = (int) e;
+            }
+            if (G.qhi_cap < tn) {
+                if (G.qhi_d != nullptr) cudaFree(G.qhi_d);
+                G.qhi_d = nullptr;
+                G.qhi_cap = 0;
+                G.qhi_h.clear();
+                if (cudaMalloc(&G.qhi_d, (size_t) std::max(tn, 1024) * sizeof(int)) != cudaSuccess) {
+                    err = "gemma4: the image rows' bounds";
+                    return false;
+                }
+                G.qhi_cap = std::max(tn, 1024);
+            }
+            if (h != G.qhi_h) {   // (pageable source: the copy completes before the call returns)
+                cudaMemcpyAsync(G.qhi_d, h.data(), (size_t) tn * sizeof(int), cudaMemcpyHostToDevice, s);
+                G.qhi_h = std::move(h);
+            }
+            qhi = G.qhi_d;
+        }
+    }
     if (swa) {
         // the chunk's K / V rows into their own buffer (row t), the attention over the ring's window + them, then the ring
         const hp::Rows hr{B.q, QD, B.k, KVD, vsrc, KVD, Ly.q_norm, Ly.k_norm, nullptr, g.norm_eps, H, KV, HD, B.cs, 0, tn,
                           (int64_t) tn, B.kn, B.vn, B.qr, QD};
         if (!hp::head_prep_rows(hr, s)) { err = "gemma4: the prompt head prep"; return false; }
         if (!gk::prompt_attn(B.qr, Ly.kc, Ly.vc, Ly.lag_ring, B.kn, B.vn, p0, p0, tn, H, KV, HD, (int) g.n_swa, 1.0f,
-                             B.part, gem_splits(tn, HD, H, KV), gem_cus(), B.ao, s)) {
+                             B.part, gem_splits(tn, HD, H, KV), gem_cus(), B.ao, s, 0, qhi)) {
             err = "gemma4: the window layers' prompt attention";
             return false;
         }

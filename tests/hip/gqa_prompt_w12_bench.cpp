@@ -3,6 +3,7 @@
 // double-precision CPU reference on a few tokens, and its time.  Synthetic FP16 ring caches, no model, no score term
 // (GpNoBias), no sink.  Cases: D 128 G 3 (Inkling's shape), D 256 G 2 window 1024 (Gemma 4's window layers), D 256
 // G 8 no window (a full-attention layer of head dim 256).  The ring wraps: a window case's ring is window + T rows.
+// A40: the window cases also with an image run (GpArgs::qhi: its rows see the whole run).
 // Usage: hip_gqa_prompt_w12_bench [reps=20] [p0=3000] [T=512]
 #include <hip/hip_runtime.h>
 
@@ -81,7 +82,7 @@ __global__ void __launch_bounds__(2 * G * MT * 32) bench_kernel_ds(w12::GpArgs a
 }
 
 template <int D, int G, int MT, bool DS = false>
-static void run(const char* name, int Hkv, int64_t p0, int T, int window, int reps, int ncu) {
+static void run(const char* name, int Hkv, int64_t p0, int T, int window, int reps, int ncu, int ia = -1, int ib = -1) {
     constexpr int BK = DS ? 16 : w12::gp_bk<D>();
     using Sh = w12::GpShape<D, BK>;
     const int H = G * Hkv;
@@ -114,6 +115,14 @@ static void run(const char* name, int Hkv, int64_t p0, int T, int window, int re
     CK(hipMemcpy(dk, kr.data(), kr.size() * 2, hipMemcpyHostToDevice));
     CK(hipMemcpy(dv, vr.data(), vr.size() * 2, hipMemcpyHostToDevice));
     CK(hipMemcpy(dq, qh.data(), qh.size() * 4, hipMemcpyHostToDevice));
+    // A40: an image run [ia, ib) of the T rows sees the whole run (GpArgs::qhi), the other rows themselves
+    std::vector<int> qhi((size_t) T);
+    for (int t = 0; t < T; ++t) qhi[(size_t) t] = (int) p0 + ((t >= ia && t < ib) ? ib - 1 : t);
+    int* dqhi = nullptr;
+    if (ia >= 0) {
+        CK(hipMalloc(&dqhi, (size_t) T * 4));
+        CK(hipMemcpy(dqhi, qhi.data(), (size_t) T * 4, hipMemcpyHostToDevice));
+    }
 
     // the splits as Inkling's attn_prompt picks them: the blocks fill the GPU twice, a split 4 tiles at the least
     const int BQ = 16 * MT, nb = (T + BQ - 1) / BQ;
@@ -123,7 +132,7 @@ static void run(const char* name, int Hkv, int64_t p0, int T, int window, int re
     const int ns = (int) std::max<int64_t>(1, std::min<int64_t>({(int64_t) max_splits, want, tiles / 4}));
     const dim3 grid((unsigned) nb, (unsigned) Hkv, (unsigned) ns);
     const w12::GpArgs a{dq, (int64_t) H * D, nullptr, 0, H, Hkv, p0, T, window, scale, dpart, max_splits, dout,
-                        (int64_t) H * D};
+                        (int64_t) H * D, dqhi};
     const RingKv<D> kv{dk, dv, ring, Hkv, 0};
     auto launch = [&] {
         if constexpr (DS) bench_kernel_ds<D, G, MT><<<grid, 2 * G * MT * 32>>>(a, kv);
@@ -138,16 +147,17 @@ static void run(const char* name, int Hkv, int64_t p0, int T, int window, int re
 
     // the reference: a few tokens (the first, the last, some between), every head
     double max_err = 0.0, max_ref = 0.0;
-    const int picks[] = {0, 1, 15, 16, T / 3, T / 2, T - 17, T - 1};
+    std::vector<int> picks = {0, 1, 15, 16, T / 3, T / 2, T - 17, T - 1};
+    if (ia >= 0) for (int t : {ia - 1, ia, ia + 1, ia + 17, (ia + ib) / 2, ib - 2, ib - 1, ib, ib + 1}) picks.push_back(t);
     for (int t : picks) {
         if (t < 0 || t >= T) continue;
-        const int64_t pt = p0 + t;
+        const int64_t pt = p0 + t, ph = qhi[(size_t) t];
         const int64_t lo = window > 0 ? std::max<int64_t>(0, pt - window + 1) : 0;
         for (int h = 0; h < H; ++h) {
             const int kvh = h / G;
-            std::vector<double> sc((size_t) (pt - lo + 1));
+            std::vector<double> sc((size_t) (ph - lo + 1));
             double mx = -1e300;
-            for (int64_t j = lo; j <= pt; ++j) {
+            for (int64_t j = lo; j <= ph; ++j) {
                 double s = 0.0;
                 for (int d = 0; d < D; ++d)
                     s += (double) qh[((size_t) t * H + h) * D + d] * scale * h2f(kh[((size_t) j * Hkv + kvh) * D + d]);
@@ -158,7 +168,7 @@ static void run(const char* name, int Hkv, int64_t p0, int T, int window, int re
             for (auto& s : sc) l += (s = std::exp(s - mx));
             for (int d = 0; d < D; ++d) {
                 double o = 0.0;
-                for (int64_t j = lo; j <= pt; ++j) o += sc[(size_t) (j - lo)] * h2f(vh[((size_t) j * Hkv + kvh) * D + d]);
+                for (int64_t j = lo; j <= ph; ++j) o += sc[(size_t) (j - lo)] * h2f(vh[((size_t) j * Hkv + kvh) * D + d]);
                 o /= l;
                 max_ref = std::max(max_ref, std::fabs(o));
                 max_err = std::max(max_err, std::fabs(o - (double) out[((size_t) t * H + h) * D + d]));
@@ -183,6 +193,7 @@ static void run(const char* name, int Hkv, int64_t p0, int T, int window, int re
     CK(hipFree(dq));
     CK(hipFree(dout));
     CK(hipFree(dpart));
+    if (dqhi != nullptr) CK(hipFree(dqhi));
 }
 
 int main(int argc, char** argv) {
@@ -194,6 +205,11 @@ int main(int argc, char** argv) {
     std::printf("%s (%s), %d CUs\n", prop.name, prop.gcnArchName, prop.multiProcessorCount);
     run<128, 3, 8>("Inkling shape", 2, p0, T, 0, reps, prop.multiProcessorCount);
     run<256, 2, 4>("Gemma 4 window layer", 8, p0, T, 1024, reps, prop.multiProcessorCount);
+    // A40: an image run's rows see the whole run (in the middle, from row 0, to the last row; a long one)
+    run<256, 2, 4>("Gemma 4 window, image mid", 8, p0, T, 1024, reps, prop.multiProcessorCount, T / 4 + 3, T / 4 + 3 + 280);
+    run<256, 2, 4>("Gemma 4 window, image at 0", 8, p0, T, 1024, reps, prop.multiProcessorCount, 0, std::min(T, 70));
+    run<256, 2, 4>("Gemma 4 window, image to end", 8, p0, T, 1024, reps, prop.multiProcessorCount, T - 141, T);
+    run<256, 2, 4>("Gemma 4 window, image 1120", 8, p0, 2048, 1024, reps, prop.multiProcessorCount, 500, 1620);
     run<256, 8, 1>("full layer, head dim 256", 2, p0, T, 0, reps, prop.multiProcessorCount);
     run<256, 2, 4, true>("dim-split, Gemma window", 8, p0, T, 1024, reps, prop.multiProcessorCount);
     run<512, 8, 1, true>("dim-split, Gemma 4 full layer", 2, p0, T, 0, reps, prop.multiProcessorCount);

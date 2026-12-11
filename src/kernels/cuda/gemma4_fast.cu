@@ -361,9 +361,10 @@ int prompt_attn_rows(int hd, int n_head, int n_kv) {
 
 bool prompt_attn(const float* q, const uint16_t* k_ring, const uint16_t* v_ring, int ring, const uint16_t* k_new,
                  const uint16_t* v_new, int64_t new_from, int64_t p0, int T, int n_head, int n_kv, int hd, int window,
-                 float scale, float* part, int max_splits, int ncu, float* out, cudaStream_t s, int kv) {
+                 float scale, float* part, int max_splits, int ncu, float* out, cudaStream_t s, int kv, const int* qhi) {
 #if defined(__HIPCC__) || defined(STRATA_USE_HIP)
     if (kv == 2 && hd != 512) return false;   // (int8 rows: the full layers' caches only)
+    if (qhi != nullptr && hd != 256) return false;   // (image runs: the window layers' part only)
     namespace w12 = strata::kernels::w12;
     if (T <= 0) return true;
     const int G = n_kv > 0 ? n_head / n_kv : 0;
@@ -377,7 +378,7 @@ bool prompt_attn(const float* q, const uint16_t* k_ring, const uint16_t* v_ring,
     const int ns = (int) std::max<int64_t>(1, std::min<int64_t>({(int64_t) max_splits, want, tiles / 4}));
     const dim3 grid((unsigned) nb, (unsigned) n_kv, (unsigned) ns);
     const w12::GpArgs a{q, (int64_t) n_head * hd, nullptr, 0, n_head, n_kv, p0, T, window, scale, part, max_splits, out,
-                        (int64_t) n_head * hd};
+                        (int64_t) n_head * hd, qhi};
     if (hd == 256) {
         const RingNewKv<256> kv{k_ring, v_ring, k_new, v_new, new_from, ring, n_kv, 0};
         switch (G) {
@@ -420,7 +421,7 @@ bool prompt_attn(const float* q, const uint16_t* k_ring, const uint16_t* v_ring,
 #else
     (void) q, (void) k_ring, (void) v_ring, (void) ring, (void) k_new, (void) v_new, (void) new_from, (void) p0, (void) T, (void) n_head;
     (void) n_kv, (void) hd, (void) window, (void) scale, (void) part, (void) max_splits, (void) ncu, (void) out, (void) s;
-    (void) kv;
+    (void) kv, (void) qhi;
     return false;
 #endif
 }

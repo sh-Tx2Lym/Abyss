@@ -113,6 +113,7 @@ ERNIE_END = "<|ernie:im_end|>"   # ERNIE 5.5's turn end (its EOS)
 GEMMA_END = "<turn|>"            # Gemma 4's turn end (tokenizer.ggml.eos_token_id 106)
 XING_END = "<_end>"              # Xing4.1-Preview's turn end (its EOS, id 1)
 GEMMA_RESULT = "<|tool_response>"   # (Gemma 4: what follows its calls - the results are the server's to write)
+GEMMA_IMAGE, GEMMA_IMAGE_START, GEMMA_IMAGE_END = "<|image|>", "<|image>", "<image|>"   # (Gemma 4's picture: A40)
 INK_NOTE_MAX = 1024             # (Inkling 2: the longest first text message held as a possible note, characters)
 # (Inkling 2: how a reasoning note written as a text message opens - English, about the request; the first text message
 # is held only while it can still open like one, so an answer - Japanese, code, "Paris" - goes out from its first token;
@@ -2738,8 +2739,16 @@ class Service:
                 image_pad, image_start = INK_IMAGE_PAD, INK_IMAGE_START
             if v41_images:   # DeepSeek V4.1: one <｜deepseek_image｜> a row, no start marker (the rows carry their own)
                 image_pad = V41_IMAGE
+            # Gemma 4 (A40): its template writes a bare <|image|> an image; HF's processor makes it <|image>, <|image|>
+            # a row, <image|> (Gemma4Processor.replace_image_token, nothing around it)
+            gemma_images = getattr(self.template, "gemma4", False)
+            if gemma_images:
+                image_pad = GEMMA_IMAGE
             pad = self.tok.encode(image_pad, parse_special=True)[0]
-            start = None if v41_images else self.tok.encode(image_start, parse_special=True)[0]
+            start = None if (v41_images or gemma_images) else self.tok.encode(image_start, parse_special=True)[0]
+            if gemma_images:
+                gemma_boi = self.tok.encode(GEMMA_IMAGE_START, parse_special=True)[0]
+                gemma_eoi = self.tok.encode(GEMMA_IMAGE_END, parse_special=True)[0]
             # Encode only while the engine is idle: the engine and the image encoder (a separate process) must not
             # run on the GPU at the same time - an encode during a running request left that request stuck at
             # "reading the prompt" with CPU and GPU busy, for good (reproduced).  So encoding takes its turn in the
@@ -2754,6 +2763,9 @@ class Service:
             for j, t in enumerate(ids):
                 if t is None and k < len(encoded):   # (V4.1: an image's place)
                     out += [pad] * encoded[k][1]
+                    k += 1
+                elif gemma_images and t == pad and k < len(encoded):   # (Gemma 4: the template's bare <|image|>)
+                    out += [gemma_boi] + [pad] * encoded[k][1] + [gemma_eoi]
                     k += 1
                 elif t is not None and t == pad and start is not None and j > 0 and ids[j - 1] == start and k < len(encoded):
                     out += [pad] * encoded[k][1]

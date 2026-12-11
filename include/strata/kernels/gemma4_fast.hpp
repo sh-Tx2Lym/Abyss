@@ -45,9 +45,12 @@ int prompt_attn_rows(int hd, int n_head, int n_kv);
 /// older ones from the cache (row j % ring: a window layer's ring holds the window before p0); out [T][n_head][hd];
 /// part: prompt_attn_part_floats.  The parts w12::gqa_prompt_d (hd 256) / w12::gqa_prompt_dsplit (hd 512).  kv 2: the
 /// cache's rows int8 (kv8_rows.cuh; hd 512 only - the new rows stay FP16).  false: not served (the caller has another way)
+/// qhi (A40, hd 256 only): nullptr causal, else [T] on the device - row t's last visible key position (w12::GpArgs::qhi:
+/// Gemma 4's image runs on the window layers)
 bool prompt_attn(const float* q, const uint16_t* k_ring, const uint16_t* v_ring, int ring, const uint16_t* k_new,
                  const uint16_t* v_new, int64_t new_from, int64_t p0, int T, int n_head, int n_kv, int hd, int window,
-                 float scale, float* part, int max_splits, int ncu, float* out, cudaStream_t s, int kv = 0);
+                 float scale, float* part, int max_splits, int ncu, float* out, cudaStream_t s, int kv = 0,
+                 const int* qhi = nullptr);
 size_t prompt_attn_part_floats(int T, int n_head, int hd, int max_splits);
 /// The new rows (FP16 [t][row_elems]) into the ring at (p0 + t) % ring, the last `ring` of them
 void ring_put(const uint16_t* k_new, const uint16_t* v_new, int64_t p0, int T, int ring, int row_elems, uint16_t* k_ring,
