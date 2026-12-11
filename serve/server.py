@@ -1442,9 +1442,15 @@ class Vision:
     needs encoding; the engine first empties the tail of its expert cache on the first GPU and frees it, the encoder
     starts in that memory, and once the request's pictures are encoded (`active()`) it ends and the engine takes the
     memory back.  The decode keeps the whole cache between pictures (~18% faster on Mercury than with the encoder
-    resident), for a second or two of start-up per request with new pictures."""
+    resident), for a second or two of start-up per request with new pictures.
 
-    def __init__(self, cfg: dict, log=None, env: dict | None = None, start: bool = True):
+    Per request on the CPU (per_request=True, A-43 fork 2026-12-11): the same without the lending - an encoder on
+    the CPU (by the config, or because the model cannot lend it GPU memory) starts for a request with new pictures
+    and ends after it, so a model that keeps its experts in RAM / on an SSD does not lose ~1.3 GB of page cache to
+    an idle encoder (Ornith-1.5-397B 16G64G: text 18-25 tok/s with none, 2-5 with a resident one).  "resident": true
+    in the vision config keeps it running."""
+
+    def __init__(self, cfg: dict, log=None, env: dict | None = None, start: bool = True, per_request: bool = False):
         args = [cfg["exe"], "--mmproj", cfg["mmproj"], "--model", cfg["model"]]
         if cfg.get("gpu"):
             args.append("--gpu")
@@ -1462,6 +1468,7 @@ class Vision:
         self.proc = None
         self.lend = self.reclaim = None   # on demand: callables (the engine's VLEND / VRECLAIM), wired by main()
         self.owed = False                 # the engine's memory is not back yet (a reclaim that kept failing)
+        self.per_request = per_request    # ends after each request's pictures (A-43: an encoder on the CPU)
         self.lock = threading.RLock()
         self.cache: dict[str, tuple[Path, int]] = {}
         if start:
@@ -1472,7 +1479,8 @@ class Vision:
             self.settle()
             self.lend()
         try:
-            self.proc = subprocess.Popen(self.args + (["--no-warmup"] if self.lend is not None else []),
+            self.proc = subprocess.Popen(self.args + (["--no-warmup"] if self.lend is not None or self.per_request
+                                                      else []),
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=self.log or subprocess.DEVNULL, text=True, encoding="utf-8",
                                          bufsize=1, env=self.env)
@@ -1521,7 +1529,7 @@ class Vision:
             try:
                 yield self
             finally:
-                if self.lend is not None and self.proc is not None:
+                if (self.lend is not None or self.per_request) and self.proc is not None:
                     self._stop()
 
     @staticmethod
@@ -1691,6 +1699,26 @@ class Vision:
             self.proc.wait(timeout=10)
         except Exception:
             self.proc.kill()
+
+
+def cpu_vision(vcfg: dict, log, env: dict) -> Vision:
+    """An encoder that is not lent GPU memory: on the CPU it starts per request (A-43) unless "resident": true -
+    checked once here (it starts, says READY and ends), so a wrong mmproj still stops the server at start.  On a GPU
+    by "resident": true, or with "resident" on the CPU, it stays running as before.  abyss-vision has no CPU path
+    (it ignores --gpu and always takes GPU memory): started per request it would find the memory the engine has
+    grown into since (cudaMalloc: out of memory on the second picture, Ornith-1.5-397B), so it stays resident -
+    for a CPU encoder use strata-vision (llama.cpp) with "gpu": false where llama.cpp knows the projector."""
+    if Path(vcfg["exe"]).name.startswith("abyss-vision"):
+        print("[abyss] images: abyss-vision runs on the GPU only - it stays running beside the model, outside its "
+              "expert cache (strata-vision with \"gpu\": false reads on the CPU, per request)", flush=True)
+        return Vision(vcfg, log=log, env=env)
+    if vcfg.get("gpu") or vcfg.get("resident"):
+        return Vision(vcfg, log=log, env=env)
+    v = Vision(vcfg, log=log, env=env, per_request=True)
+    v._stop()
+    print("[abyss] images: the vision encoder (CPU) starts when a picture arrives and ends after the request "
+          "(\"resident\": true in the vision config keeps it running)", flush=True)
+    return v
 
 
 def vision_footprint(vcfg: dict, env: dict, cache_file: Path, gpu: int) -> tuple[int, int] | None:
@@ -5383,8 +5411,7 @@ def main() -> int:
             fp = vision_footprint(vcfg, venv, Path(a.config).resolve().with_name("vision-memory.json"),
                                   (gpu_list(cfg) or [0])[0])
             if fp is None:
-                print("[abyss] images: the vision encoder could not be measured on the GPU - it runs on the CPU",
-                      flush=True)
+                print("[abyss] images: the vision encoder could not be measured on the GPU", flush=True)
                 vcfg, on_demand = dict(vcfg, gpu=False), False
             else:
                 vcfg = dict(vcfg, max_tokens=fp[0])
@@ -5393,7 +5420,7 @@ def main() -> int:
                       "image tokens", flush=True)
         if vcfg and not on_demand:
             print("loading the vision encoder ...", flush=True)
-            vision = Vision(vcfg, log=vlog, env=venv)
+            vision = cpu_vision(vcfg, vlog, venv)
         print("loading the model (the first start takes a minute or two) ...", flush=True)
         if len(gpu_list(cfg)) > 1:
             print(f"[abyss] layer split across GPUs {gpu_list(cfg)} ({cfg.get('layer_split') or 'auto'})", flush=True)
@@ -5408,9 +5435,8 @@ def main() -> int:
                 print(f"[abyss] images: the vision encoder starts when a picture arrives, in {lent / 2**30:.2f} GB "
                       "the model lends it", flush=True)
             else:   # the model's GPU memory is too small to lend that much (or an engine without lending)
-                print("[abyss] images: the model cannot lend the vision encoder its GPU memory here - the encoder "
-                      "runs on the CPU", flush=True)
-                vision = Vision(dict(vcfg, gpu=False), log=vlog, env=venv)
+                print("[abyss] images: the model cannot lend the vision encoder its GPU memory here", flush=True)
+                vision = cpu_vision(dict(vcfg, gpu=False), vlog, venv)
     else:
         engine, vision, sampling_defaults = MockEngine(tok, a.script or [
             "Thinking about it.</think>\n\nHello from the mock engine."]), None, {}
