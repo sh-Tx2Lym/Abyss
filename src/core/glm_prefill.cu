@@ -911,7 +911,9 @@ struct Glm5Model::DenseTier {
     struct Lay {
         std::vector<Rg> rg;            // this layer's rows, ascending (one range when they lie together)
         uint64_t bytes = 0;            // in a layer buffer
-        std::vector<uintptr_t> orig;   // its pointers as load set them (fields' order)
+        std::vector<uintptr_t> orig;   // its pointers as load set them (ref's order)
+        std::vector<uintptr_t*> ref;   // where they live: FastState::Layer's (fields), then the model's own layer
+                                       // struct's (dt_own_layer - inkling's Ink::Layer)
     };
     std::vector<Lay> L;                // by layer
     std::vector<uint8_t> backup;       // the rows with no mapping (converted at load: F32, BF16 rows ...)
@@ -981,20 +983,19 @@ struct Glm5Model::DenseTier {
         w(L.idx_q_b_x);
     }
     // layer il's pointers into buffer b (b < 0: as load set them)
-    void point(FastState::Layer& Ly, int il, int b) {
+    void point(int il, int b) {
         const Lay& y = L[(size_t) il];
         const uintptr_t s = (uintptr_t) span;
-        size_t i = 0;
-        fields(Ly, [&](auto& p) {
-            uintptr_t o = y.orig[i++];
+        for (size_t i = 0; i < y.ref.size(); ++i) {
+            uintptr_t o = y.orig[i];
             if (b >= 0)
                 for (const Rg& r : y.rg)
                     if (o >= s + r.off && o < s + r.off + r.bytes) {
                         o = o - (s + r.off) + (uintptr_t) buf[b] + r.at;
                         break;
                     }
-            p = (std::remove_reference_t<decltype(p)>) o;
-        });
+            *y.ref[i] = o;
+        }
     }
     // the span's bytes [a, a + n) as load left them, into dst (host)
     void fill(uint64_t a, uint64_t n, uint8_t* dst) const {
@@ -2600,6 +2601,13 @@ static bool dt_full_check() {
     return c;
 }
 
+// a model whose layers keep weights in a struct of their own beside FastState::Layer: that struct's pointer fields
+// (appended to ref) and its bytes (the stray test) - false: none (every weight in FastState::Layer)
+bool Glm5Model::dt_own_layer(int il, std::vector<uintptr_t*>& ref, std::pair<const void*, size_t>& raw) {
+    if (g_.ink) return ink_dt_layer(il, ref, raw);
+    return false;
+}
+
 int Glm5Model::dt_mode() const {
     static const int m = [] {
         const char* v = getenv("STRATA_GLM_PREFILL_DENSE_TIER");
@@ -2617,9 +2625,15 @@ bool Glm5Model::dt_prepare(std::string& err) {
     // (the models whose prompt layers read every weight through FastState::Layer: deepseek41, deepseek4, glm5-next and
     // the qwen35moe family; hy4 and inkling keep theirs elsewhere, the dense qwen35 places its FFN itself; a split's
     // parts pipeline their chunks - not yet)
-    const bool arch_ok = g_.dsv4() || ((g_.arch == 0 || g_.qwen35()) && g_.n_expert > 0 && !g_.loop && !g_.ink && !g_.q4x &&
-                                                  !g_.laguna);
-    if (!arch_ok) { err = "not this model (DeepSeek V4 / V4.1, GLM-5.3 and the qwen35moe models only)"; return false; }
+    // (inkling's attention reads its own Ink::Layer - dt_own_layer moves those pointers too; a looped one, whose core
+    // layers run pass after pass, not yet)
+    const bool ink_ok = g_.ink && g_.ink_passes <= 1;
+    const bool arch_ok = g_.dsv4() || ((g_.arch == 0 || g_.qwen35()) && g_.n_expert > 0 && !g_.loop && (!g_.ink || ink_ok) &&
+                                       !g_.q4x && !g_.laguna);
+    if (!arch_ok) {
+        err = "not this model (DeepSeek V4 / V4.1, GLM-5.3, the qwen35moe models and an unlooped Inkling only)";
+        return false;
+    }
     if (split_next_ != nullptr || n_parts_ != 1 || l0_ != 0 || l1_ != g_.n_layers) { err = "one GPU only"; return false; }
     if (dt_exl3_) { err = "an EXL3 pack"; return false; }
     if (F->nv_guard > 0) { err = "NVFP4 rows (the staging guards)"; return false; }
@@ -2768,19 +2782,31 @@ bool Glm5Model::dt_prepare(std::string& err) {
     for (int il = l0_; il < l1_; ++il) {
         auto& Ly = F->L[(size_t) il];
         auto& y = D->L[(size_t) il];
-        DenseTier::fields(Ly, [&](auto& p) { y.orig.push_back((uintptr_t) p); });
+        DenseTier::fields(Ly, [&](auto& p) {
+            static_assert(sizeof(p) == sizeof(uintptr_t), "a layer field the tier moves is a pointer");
+            y.ref.push_back(reinterpret_cast<uintptr_t*>(&p));
+        });
+        // (the structs whose every pointer-sized word the stray test reads: FastState::Layer, the model's own)
+        std::vector<std::pair<const void*, size_t>> raws{{&Ly, sizeof Ly}};
+        {
+            std::pair<const void*, size_t> own{nullptr, 0};
+            if (dt_own_layer(il, y.ref, own)) raws.push_back(own);
+        }
+        for (const uintptr_t* r : y.ref) y.orig.push_back(*r);
         bool stray = false;
         // (moved to the other buffer than a pointer of the layer could already point into: buf[1] lies past them all
         // only when the layer is not the span's last - test both)
         for (int bb = 0; bb < 2 && !stray; ++bb) {
-            D->point(Ly, il, bb);
-            const unsigned char* raw = (const unsigned char*) &Ly;
-            for (size_t o = 0; o + sizeof(uintptr_t) <= sizeof(Ly) && !stray; o += sizeof(uintptr_t)) {
-                uintptr_t v;
-                std::memcpy(&v, raw + o, sizeof v);
-                if (in_rows(v) && !in_span(v, (uintptr_t) D->buf[bb], (uintptr_t) D->buf[bb] + y.bytes)) stray = true;
+            D->point(il, bb);
+            for (const auto& [rp, rn] : raws) {
+                const unsigned char* raw = (const unsigned char*) rp;
+                for (size_t o = 0; o + sizeof(uintptr_t) <= rn && !stray; o += sizeof(uintptr_t)) {
+                    uintptr_t v;
+                    std::memcpy(&v, raw + o, sizeof v);
+                    if (in_rows(v) && !in_span(v, (uintptr_t) D->buf[bb], (uintptr_t) D->buf[bb] + y.bytes)) stray = true;
+                }
             }
-            D->point(Ly, il, -1);
+            D->point(il, -1);
         }
         if (stray) {
             err = "a layer " + std::to_string(il) + " pointer the tier does not move";
@@ -2935,7 +2961,7 @@ bool Glm5Model::dt_layer(int il, int il_next, std::string& err) {
     // the layer before has all its work enqueued: its buffer is free once that ran
     if (D->cur >= 0 && !glmfast::cuda_ok(cudaEventRecord(D->ev_free[D->cur], F->cs), "glm dense tier: free", err)) return false;
     const auto stage = [&](int l, int b) -> bool {
-        if (D->held[b] >= 0 && D->held[b] != l) D->point(F->L[(size_t) D->held[b]], D->held[b], -1);
+        if (D->held[b] >= 0 && D->held[b] != l) D->point(D->held[b], -1);
         D->held[b] = l;
         DenseTier::Job j;
         for (const auto& r : D->L[(size_t) l].rg) {
@@ -2957,7 +2983,7 @@ bool Glm5Model::dt_layer(int il, int il_next, std::string& err) {
     if (sync_env && (!glmfast::cuda_ok(cudaStreamSynchronize(D->cs), "glm dense tier: copies", err) ||
                      !glmfast::cuda_ok(cudaStreamSynchronize(F->cs), "glm dense tier: compute", err)))
         return false;
-    D->point(F->L[(size_t) il], il, b);
+    D->point(il, b);
     D->cur = b;
     if (il_next >= 0 && il_next != il && D->held[1 - b] != il_next && !stage(il_next, 1 - b)) return false;
     return true;
@@ -2980,7 +3006,7 @@ bool Glm5Model::dt_restore(std::string& err) {
     bool ok = D->wait(werr);
     ok = glmfast::cuda_ok(cudaStreamSynchronize(F->cs), "glm dense tier: the prompt's work", err) && ok;
     ok = glmfast::cuda_ok(cudaStreamSynchronize(D->cs), "glm dense tier: the copies", err) && ok;
-    for (int il = l0_; il < l1_; ++il) D->point(F->L[(size_t) il], il, -1);
+    for (int il = l0_; il < l1_; ++il) D->point(il, -1);
     D->held[0] = D->held[1] = D->cur = -1;
     if (S->dt_img_save != nullptr) S->img_d = S->dt_img_save;
     if (S->dt_toks_save != nullptr) S->toks_d = S->dt_toks_save;

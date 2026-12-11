@@ -1630,6 +1630,10 @@ public:
     bool dt_fits(int T, int& place) const;   // ... for T: which buffers go to the dense rows (dt_chunk, prefill_carve)
     bool dt_layer(int il, int il_next, std::string& err);   // prefill_half: layer il's rows in place, il_next's coming
     bool dt_restore(std::string& err);   // after the prompt: every borrowed byte and pointer back
+    // a model's own layer struct beside FastState::Layer (its pointer fields' addresses appended to ref, its bytes in
+    // raw for the stray test): false - the model has none
+    bool dt_own_layer(int il, std::vector<uintptr_t*>& ref, std::pair<const void*, size_t>& raw);
+    bool ink_dt_layer(int il, std::vector<uintptr_t*>& ref, std::pair<const void*, size_t>& raw);   // (Ink::Layer)
     void dt_destroy();
     // a long deepseek41 prompt's skip (prefill_run): the chunks before the cut stop at this layer - its attention (its
     // compressed KV and index keys, which the layers after it read) and no FFN, no layer after it (-1: every layer)
