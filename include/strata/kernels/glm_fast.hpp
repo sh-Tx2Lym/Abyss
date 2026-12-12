@@ -279,6 +279,13 @@ struct MoeDev {
     // reads 4 bytes a row across PCIe as without the exact combine, not 8 (16 GB of VRAM, the CPU's larger share: the
     // 8-byte read cost ~2% of decode on a 5090 over Gen4 x4)
     float* xpart = nullptr;
+    // A-45 (STRATA_GLM_GU_BEHIND, moe_gate_up_behind; 0 everywhere else): 1 - the first gu_fblk blocks of an extra row 0 of
+    // moe_gate_up's grid do moe_wait_fetch's work (the host's answer, then the PCIe pull) while the rows after it compute
+    // the experts already in VRAM and the shared one; 2 - the experts that launch pulled, nothing else.  gu_*: the pull's
+    // arguments (moe_wait_fetch's k, n_embd, blob size in 16 bytes, streamed parts; gu_rch 0 - whole blobs)
+    int gu_phase = 0;
+    int gu_fblk = 0, gu_k = 0, gu_embd = 0, gu_rch = 0;
+    unsigned long long gu_n16 = 0, gu_gu = 0, gu_dn = 0, gu_uu = 0;
 };
 /// xpart's floats: one int64 a row, then moe_down's block counter (and pad)
 constexpr size_t xpart_floats(int n_embd) { return (size_t) 2 * (size_t) n_embd + 4; }
@@ -423,6 +430,13 @@ void zero_copy(const void* src, void* dst, size_t bytes, cudaStream_t s);
 void moe_gate_up(int gu_type, const MoeDev& d, int k, int n_embd, int n_ff, float limit, const void* xq, void* hq,
                  const void* sh_down, int sh_type, const void* sh_hq, int n_ff_sh, float* sh_out, cudaStream_t s,
                  int up_type = -1);
+/// A-45: moe_wait_fetch + moe_gate_up as two launches - the first pulls the misses with fetch_blocks blocks while its
+/// other blocks compute the experts already in VRAM (and the shared one), the second computes the pulled ones.  The
+/// same copies and the same rows as the two calls it replaces (bit-identical); the blob arguments are moe_wait_fetch's
+void moe_gate_up_behind(int gu_type, const MoeDev& d, int k, int n_embd, int n_ff, float limit, const void* xq, void* hq,
+                        const void* sh_down, int sh_type, const void* sh_hq, int n_ff_sh, float* sh_out, cudaStream_t s,
+                        int up_type, size_t blob_bytes, size_t gu_bytes, size_t dn_bytes, int n_chunks, size_t up_bytes,
+                        int fetch_blocks);
 /// Whether moe_gate_up / moe_gate_up_cols take this gate/up type pair (up_type -1 or gu_type: moe_supported(gu_type)).
 bool moe_gate_up_pair_supported(int gu_type, int up_type);
 /// out[r] = (sum_i w_i * down_i(r) . h_i over the resident experts) [+ cpu_part[r]] + sh_out[r] (when given).

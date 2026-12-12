@@ -8152,7 +8152,17 @@ bool Glm5Model::fast_moe(int il, bool& pf_pending, std::string& err) {
         return v != nullptr && std::atoi(v) != 0;
 #endif
     }();
-    if (wait_fetch && !F->prof_on) {
+    // STRATA_GLM_GU_BEHIND=<n> (A-45; unset / 0: off): the pull rides moe_gate_up's first launch instead - n blocks
+    // copy while the others compute the experts already in VRAM, a second launch the pulled ones
+    // (gf::moe_gate_up_behind: the same copies and rows).  Not with a prefetch in flight (its experts look resident)
+    static const int gu_behind = [] {
+        const char* v = getenv("STRATA_GLM_GU_BEHIND");
+        return v != nullptr ? std::max(0, std::atoi(v)) : 0;
+    }();
+    const bool behind = gu_behind > 0 && wait_fetch && !F->prof_on && !Ly.exl3 && !pf && !pf_pending;
+    if (behind) {
+        // (moe_gate_up_behind below)
+    } else if (wait_fetch && !F->prof_on) {
         if (F->stream_fetch)
             gf::moe_wait_fetch(md, g.n_embd, g.n_exp_used, Ly.blob, s, Ly.gu_bytes, Ly.dn_bytes, F->read_chunks,
                                                     Ly.up_bytes);
@@ -8194,6 +8204,12 @@ bool Glm5Model::fast_moe(int il, bool& pf_pending, std::string& err) {
         if (F->prof_on) F->mark("moe_down");
     } else {
     // (the shared expert's down rides the gate/up launch: sh_out)
+    if (behind)
+        gf::moe_gate_up_behind(Ly.gu_type, md, g.n_exp_used, g.n_embd, g.n_ff_exp, g.lim_exp(il), F->xq, F->hq,
+                               sh_f ? nullptr : Ly.sh_down.q, Ly.sh_down.type, F->sh_hq, FFs, F->sh_out, s, Ly.up_type,
+                               Ly.blob, F->stream_fetch ? Ly.gu_bytes : 0, F->stream_fetch ? Ly.dn_bytes : 0,
+                               F->stream_fetch ? F->read_chunks : 0, F->stream_fetch ? Ly.up_bytes : 0, gu_behind);
+    else
     gf::moe_gate_up(Ly.gu_type, md, g.n_exp_used, g.n_embd, g.n_ff_exp, g.lim_exp(il), F->xq, F->hq,
                     sh_f ? nullptr : Ly.sh_down.q, Ly.sh_down.type, F->sh_hq, FFs, F->sh_out, s, Ly.up_type);   // (sh_f: done)
     if (Ly.sh_down.q != nullptr) abl_apply(il, 1, F->sh_out, 1, g.n_embd, s);
