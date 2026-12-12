@@ -36,6 +36,8 @@
 #include "strata/kernels/kv8_rows.cuh"
 #include "strata/kernels/dequant_bf16.hpp"
 #include "strata/kernels/glm_batch.hpp"
+#include "strata/artifact/gguf_reader.hpp"
+#include "strata/qtypes.hpp"
 
 #include <cublas_v2.h>
 
@@ -46,6 +48,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -85,6 +89,31 @@ struct Gem4 {
     float *wq = nullptr, *wk = nullptr, *wv = nullptr, *wqr = nullptr, *wao = nullptr;
     void* waoq = nullptr;
     float2 *wcs = nullptr, *wcs_swa = nullptr;
+    struct Gem4Mtp* mtp = nullptr;   // the drafter (A40 ⑥, gem4_mtp_load; its memory in owned)
+};
+
+// the drafter (gemma4-assistant): its tensors as the GEMVs take them, its RoPE tables and scratch (all device)
+struct Gem4Mtp {
+    struct W { const void* p = nullptr; int type = 0; int n_in = 0, n_out = 0; };
+    struct L {
+        const float *attn_norm = nullptr, *q_norm = nullptr, *post_attn = nullptr, *ffn_norm = nullptr, *post_ffw = nullptr,
+                    *lsc = nullptr;
+        W q, o, gate, up, down;
+        bool swa = false;
+        int hd = 0, kv = 0, trunk = -1;   // (the trunk's layer whose cache it reads)
+    };
+    std::vector<L> l;
+    W pre, post, head;
+    const float* out_norm = nullptr;
+    int E = 0, EB = 0, FF = 0, H = 0, V = 0;
+    double *freq = nullptr, *freq_swa = nullptr;
+    float2 *cs = nullptr, *cs_swa = nullptr;
+    int64_t cs_pos = -1;   // (the position the RoPE rows are of: a chain's steps share it)
+    float *cat = nullptr, *hres = nullptr, *x = nullptr, *q = nullptr, *qr = nullptr, *ao = nullptr, *mix = nullptr,
+          *gt = nullptr, *up = nullptr, *logits = nullptr;
+    void *catq = nullptr, *xq = nullptr, *aoq = nullptr, *gq = nullptr;
+    int* tok = nullptr;
+    size_t bytes = 0;
 };
 
 namespace {
@@ -761,6 +790,294 @@ void Glm5Model::gem4_prompt_ffn_out(int il, int T, float* R, int ldr, const floa
     // the routed sum post-normed (d2, in place), then R = (R + rms(d1 + d2) * post_ffw_norm) * layer_output_scale
     gk::norm_rows(ffn, E, L.post2, 1.0f, g.norm_eps, E, ffn, E, T, s);
     gk::add_norm_rows(R, ldr, d1, ffn, E, L.postf, g.norm_eps, E, L.lsc, T, s);
+}
+
+// ---------------------------------------------------------------- the drafter (A40 ⑥)
+// Google's Gemma 4 26B-A4B "assistant" (GGUF arch gemma4-assistant, llama.cpp src/models/gemma4-assistant.cpp; the
+// MTP file beside the model's): 4 layers of width 1024 [window, window, window, full], no K / V projections - a
+// window layer attends the trunk's last window layer's ring, the full layer the trunk's last full layer's cache.
+//   in      xh = [token_embd_trunk[t] * sqrt(n_embd) | h] -> pre_projection (2 n_embd -> 1024); h the trunk's
+//           output-normed hidden at the pending position (the window's column, or the token's head_x), later steps
+//           the last step's h_next
+//   layer   x = rms(R) attn_norm; q = rope(rms(q_proj x) q_norm) at pos0; m = attention over the trunk's cache rows
+//           before pos0 (scale 1; a window layer the last n_swa - 1, as llama.cpp's mask for a query at pos0);
+//           R += rms(o_proj m) post_attention_norm; R = (R + rms(down(gelu(gate x2) up x2)) post_ffw_norm)
+//           layer_output_scale, x2 = rms(R) ffn_norm
+//   out     y = rms(R) output_norm; logits = token_embd_own . y (tied, no softcap); h_next = post_projection y
+// Every part is the engine's: mv, hprep::head_prep_rows (q heads only), gqad::attend, gk::add_norm, swiglu's GELU.
+bool Glm5Model::gem4_mtp_ready() const {
+    return fast_ != nullptr && fast_->gem4 != nullptr && fast_->gem4->mtp != nullptr;
+}
+
+bool Glm5Model::gem4_mtp_load(const std::string& path, std::string& err) {
+    FastState* F = fast_;
+    const Glm5Geometry& g = g_;
+    if (F == nullptr || F->gem4 == nullptr || F->gem4->att == nullptr) { err = "gemma4 mtp: the trunk's caches are not allocated"; return false; }
+    if (!gem4_window_env()) { err = "gemma4 mtp: needs the verify window (STRATA_GEM4_WINDOW=1)"; return false; }
+    Gem4& G = *F->gem4;
+    std::unique_ptr<strata::GgufFile> f;
+    try {
+        f.reset(new strata::GgufFile(path));
+    } catch (const std::exception& e) {
+        err = std::string("gemma4 mtp: ") + e.what();
+        return false;
+    }
+    const auto num = [&](const char* k, double d) {
+        const auto* v = f->get(std::string("gemma4-assistant.") + k);
+        return v != nullptr && v->is_num() ? v->num() : d;
+    };
+    {
+        const auto* a = f->get("general.architecture");
+        if (a == nullptr || a->type != strata::MetaType::STRING || a->s != "gemma4-assistant") {
+            err = "gemma4 mtp: " + path + " is not a gemma4-assistant GGUF";
+            return false;
+        }
+    }
+    auto M = std::make_unique<Gem4Mtp>();
+    M->E = (int) num("embedding_length", 0);
+    M->EB = (int) num("embedding_length_out", 0);
+    M->FF = (int) num("feed_forward_length", 0);
+    M->H = (int) num("attention.head_count", 0);
+    const int nl = (int) num("block_count", 0);
+    const int hd = (int) num("attention.key_length", 0), hd_swa = (int) num("attention.key_length_swa", 0);
+    if (M->EB != g.n_embd || M->H != g.n_head || hd != g.head_dim || hd_swa != g.gem_hd_swa || nl <= 0 || nl > 16 ||
+        M->E <= 0 || M->E % 32 != 0 || M->FF <= 0 || M->FF % 32 != 0 || (int) num("attention.sliding_window", 0) != g.n_swa) {
+        err = "gemma4 mtp: " + path + " is not this model's assistant (width out " + std::to_string(M->EB) + ", heads " +
+              std::to_string(M->H) + ", head dims " + std::to_string(hd) + " / " + std::to_string(hd_swa) + ")";
+        return false;
+    }
+    std::vector<bool> pat;
+    if (const auto* v = f->get("gemma4-assistant.attention.sliding_window_pattern"); v != nullptr && v->type == strata::MetaType::ARRAY)
+        for (const auto& it : v->items) pat.push_back(it.u != 0);
+    if ((int) pat.size() != nl) { err = "gemma4 mtp: no sliding_window_pattern for its " + std::to_string(nl) + " layers"; return false; }
+    // the trunk's layers it reads: the last of each kind
+    int t_swa = -1, t_full = -1;
+    for (int il = g.n_layers - 1; il >= 0; --il) {
+        int& t = g.gem_is_swa(il) ? t_swa : t_full;
+        if (t < 0) t = il;
+    }
+    if (t_swa < 0 || t_full < 0) { err = "gemma4 mtp: the trunk has no window or no full layer"; return false; }
+    // ---- the tensors: one arena (norms F32, widened from F16; the quantized rows as stored)
+    struct Up { const strata::TensorInfo* t; Gem4Mtp::W* w; const float** f; };
+    std::vector<Up> ups;
+    size_t wb = 0;
+    const auto need = [&](const std::string& n, int64_t n_in, int64_t n_out, Gem4Mtp::W* w, const float** fp) {
+        const strata::TensorInfo* t = f->find(n);
+        if (t == nullptr) { err = "gemma4 mtp: " + n + " is missing"; return false; }
+        const int64_t in = (int64_t) t->shape[0], out = (int64_t) (t->elements() / t->shape[0]);
+        if (in != n_in || out != n_out) {
+            err = "gemma4 mtp: " + n + " is " + std::to_string(in) + " x " + std::to_string(out) + ", expected " +
+                  std::to_string(n_in) + " x " + std::to_string(n_out);
+            return false;
+        }
+        const int ty = (int) t->type;
+        if (fp != nullptr) {
+            if (ty != 0 && ty != 1) { err = "gemma4 mtp: " + n + " is " + t->type_name() + " (a norm: F32 / F16)"; return false; }
+            wb += al((size_t) t->elements() * 4);
+        } else {
+            if (ty == 1 || !gf::mv_supported(ty)) { err = "gemma4 mtp: " + n + " is " + t->type_name() + ", which the GEMVs do not serve"; return false; }
+            wb += al(strata::qt::row_size((strata::qt::Type) ty, in) * (size_t) out);
+        }
+        ups.push_back({t, w, fp});
+        return true;
+    };
+    const int E = M->E, EB = M->EB, FF = M->FF, H = M->H;
+    M->V = g.n_vocab;
+    M->l.resize((size_t) nl);
+    if (!need("nextn.pre_projection.weight", 2 * EB, E, &M->pre, nullptr) ||
+        !need("nextn.post_projection.weight", E, EB, &M->post, nullptr) ||
+        !need("token_embd.weight", E, g.n_vocab, &M->head, nullptr) ||
+        !need("output_norm.weight", E, 1, nullptr, &M->out_norm))
+        return false;
+    for (int il = 0; il < nl; ++il) {
+        Gem4Mtp::L& L = M->l[(size_t) il];
+        L.swa = pat[(size_t) il];
+        L.hd = L.swa ? g.gem_hd_swa : g.head_dim;
+        L.kv = L.swa ? g.gem_kv_swa : g.attn_head_kv;
+        L.trunk = L.swa ? t_swa : t_full;
+        const std::string P = "blk." + std::to_string(il) + ".";
+        if (!need(P + "attn_norm.weight", E, 1, nullptr, &L.attn_norm) || !need(P + "attn_q_norm.weight", L.hd, 1, nullptr, &L.q_norm) ||
+            !need(P + "post_attention_norm.weight", E, 1, nullptr, &L.post_attn) || !need(P + "ffn_norm.weight", E, 1, nullptr, &L.ffn_norm) ||
+            !need(P + "post_ffw_norm.weight", E, 1, nullptr, &L.post_ffw) || !need(P + "layer_output_scale.weight", 1, 1, nullptr, &L.lsc) ||
+            !need(P + "attn_q.weight", E, (int64_t) H * L.hd, &L.q, nullptr) || !need(P + "attn_output.weight", (int64_t) H * L.hd, E, &L.o, nullptr) ||
+            !need(P + "ffn_gate.weight", E, FF, &L.gate, nullptr) || !need(P + "ffn_up.weight", E, FF, &L.up, nullptr) ||
+            !need(P + "ffn_down.weight", FF, E, &L.down, nullptr))
+            return false;
+    }
+    const strata::TensorInfo* rf = f->find("rope_freqs.weight");   // (the full layer's proportional RoPE factors)
+    // ---- the scratch
+    const int HDm = std::max(g.head_dim, g.gem_hd_swa);
+    const size_t q8 = 36;
+    size_t sb = 0;
+    std::vector<std::pair<void**, size_t>> take;
+    const auto T = [&](void** p, size_t b) { take.push_back({p, b}); sb += al(b); };
+    T((void**) &M->freq, (size_t) g.head_dim / 2 * 8);
+    T((void**) &M->freq_swa, (size_t) g.gem_hd_swa / 2 * 8);
+    T((void**) &M->cs, (size_t) g.head_dim / 2 * 8);
+    T((void**) &M->cs_swa, (size_t) g.gem_hd_swa / 2 * 8);
+    T((void**) &M->cat, (size_t) 2 * EB * 4);
+    T(&M->catq, (size_t) 2 * EB / 32 * q8);
+    T((void**) &M->hres, (size_t) E * 4);
+    T((void**) &M->x, (size_t) E * 4);
+    T(&M->xq, (size_t) E / 32 * q8);
+    T((void**) &M->q, (size_t) H * HDm * 4);
+    T((void**) &M->qr, (size_t) H * HDm * 4);
+    T((void**) &M->ao, (size_t) H * HDm * 4);
+    T(&M->aoq, (size_t) H * HDm / 32 * q8);
+    T((void**) &M->mix, (size_t) E * 4);
+    T((void**) &M->gt, (size_t) FF * 4);
+    T((void**) &M->up, (size_t) FF * 4);
+    T(&M->gq, (size_t) FF / 32 * q8);
+    T((void**) &M->logits, (size_t) g.n_vocab * 4);
+    T((void**) &M->tok, 64);
+    void* base = nullptr;
+    if (cudaMalloc(&base, wb + sb) != cudaSuccess) {
+        cudaGetLastError();
+        err = "gemma4 mtp: its weights and scratch (" + std::to_string((wb + sb) >> 20) + " MB) do not fit";
+        return false;
+    }
+    cudaMemset(base, 0, wb + sb);
+    uint8_t* at = (uint8_t*) base;
+    std::vector<float> f32;
+    for (const Up& u : ups) {
+        const strata::TensorInfo* t = u.t;
+        const uint8_t* src = f->tensor_data(*t);
+        size_t b;
+        if (u.f != nullptr) {
+            f32.resize((size_t) t->elements());
+            if (t->type == 1) strata::qt::traits(strata::qt::F16)->to_float(src, f32.data(), (int64_t) t->elements());
+            else std::memcpy(f32.data(), src, f32.size() * 4);
+            b = f32.size() * 4;
+            cudaMemcpy(at, f32.data(), b, cudaMemcpyHostToDevice);
+            *u.f = (const float*) at;
+        } else {
+            const int64_t in = (int64_t) t->shape[0], out = (int64_t) (t->elements() / t->shape[0]);
+            b = strata::qt::row_size((strata::qt::Type) t->type, in) * (size_t) out;
+            cudaMemcpy(at, src, b, cudaMemcpyHostToDevice);
+            *u.w = Gem4Mtp::W{at, (int) t->type, (int) in, (int) out};
+        }
+        at += al(b);
+    }
+    for (auto& t : take) {
+        *t.first = at;
+        at += al(t.second);
+    }
+    // the RoPE frequencies: a window layer base_swa^(-2j / hd_swa); the full layer base^(-2j / hd) / rope_freqs[j]
+    {
+        const int np = g.head_dim / 2, nps = g.gem_hd_swa / 2;
+        std::vector<float> ff((size_t) np, 1.0f);
+        if (rf != nullptr && (int64_t) rf->elements() == np && rf->type == 0) std::memcpy(ff.data(), f->tensor_data(*rf), (size_t) np * 4);
+        const double base_full = num("rope.freq_base", g.rope_base), base_swa = num("rope.freq_base_swa", g.rope_base_swa);
+        std::vector<double> fr((size_t) np), fs((size_t) nps);
+        for (int j = 0; j < np; ++j) fr[(size_t) j] = std::pow(base_full, -2.0 * j / (double) g.head_dim) / (double) ff[(size_t) j];
+        for (int j = 0; j < nps; ++j) fs[(size_t) j] = std::pow(base_swa, -2.0 * j / (double) g.gem_hd_swa);
+        cudaMemcpy(M->freq, fr.data(), (size_t) np * 8, cudaMemcpyHostToDevice);
+        cudaMemcpy(M->freq_swa, fs.data(), (size_t) nps * 8, cudaMemcpyHostToDevice);
+    }
+    if (cudaGetLastError() != cudaSuccess) {
+        cudaFree(base);
+        err = "gemma4 mtp: the upload failed";
+        return false;
+    }
+    G.owned.push_back(base);
+    M->bytes = wb + sb;
+    // the chain's outputs (q35_mtp_draft / q35_mtp_step) and the pending row's h
+    if (F->q35_mt_tok == nullptr) {
+        if (cudaMalloc((void**) &F->q35_mt_tok, 64) != cudaSuccess ||
+            cudaHostAlloc((void**) &F->q35_mt_conf_h, 256, cudaHostAllocMapped) != cudaSuccess ||
+            cudaHostGetDevicePointer((void**) &F->q35_mt_conf_d, F->q35_mt_conf_h, 0) != cudaSuccess) {
+            cudaGetLastError();
+            err = "gemma4 mtp: the chain's outputs did not allocate";
+            return false;
+        }
+    }
+    if (F->q35_pend_h == nullptr) {
+        void* ph = nullptr;
+        if (cudaMalloc(&ph, (size_t) g.n_embd * 4) != cudaSuccess) { cudaGetLastError(); err = "gemma4 mtp: the pending row"; return false; }
+        G.owned.push_back(ph);
+        F->q35_pend_h = (float*) ph;
+    }
+    if (F->mtp_logits == nullptr) F->mtp_logits = M->logits;
+    if (F->mtp_tok == nullptr) F->mtp_tok = M->tok;
+    std::fprintf(stderr, "gemma4 mtp: CUDA%d the assistant %s (%d layers x %d, FFN %d; %.0f MB) - its window layers read "
+                         "the trunk's layer %d, its full layer the trunk's layer %d%s\n",
+                 dev_, path.c_str(), nl, E, FF, (double) M->bytes / 1048576.0, t_swa, t_full,
+                 G.kv == 2 ? " (int8 cache)" : "");
+    G.mtp = M.release();
+    return true;
+}
+
+bool Glm5Model::gem4_mtp_head(int64_t pos0, const int* tok_dev, const float* h, std::string& err) {
+    FastState* F = fast_;
+    const Glm5Geometry& g = g_;
+    cudaStream_t s = F->cs;
+    Gem4& G = *F->gem4;
+    Gem4Mtp& M = *G.mtp;
+    const int E = M.E, EB = M.EB, FF = M.FF, H = M.H;
+    const float eps = g.norm_eps;
+    if (pos0 < 1) { err = "gemma4 mtp: a draft at position 0"; return false; }
+    if (F->emb_tab_d == nullptr && F->emb_q8_d == nullptr) { err = "gemma4 mtp: no device embedding table"; return false; }
+    // xh = [trunk embedding * sqrt(n_embd) | h] -> q8_1 -> pre_projection
+    if (!gf::embed_rows_q(F->emb_tab_d ? pack_emb_type_ : 8 /* Q8_0 */, F->emb_tab_d ? F->emb_tab_d : F->emb_q8_d, tok_dev, 1, EB, M.cat, s)) {
+        err = "gemma4 mtp: the embedding row";
+        return false;
+    }
+    gk::scale(M.cat, g.gem_emb_scale, EB, s);
+    cudaMemcpyAsync(M.cat + EB, h, (size_t) EB * 4, cudaMemcpyDeviceToDevice, s);
+    gf::quantize_q8_1(M.cat, M.catq, 2 * EB, s);
+    {
+        gf::MvJob j = {M.pre.p, M.catq, M.cat, M.hres, nullptr, 1.0f, M.pre.type, 2 * EB, E};
+        if (!gf::mv(&j, 1, s)) { err = "gemma4 mtp: pre_projection"; return false; }
+    }
+    const bool prof = F->prof_on;   // (STRATA_GLM_PROF: the step's phases as g4m_*)
+    if (prof) F->mark("g4m_start");
+    if (M.cs_pos != pos0) {   // (the chain's steps share the position: its RoPE rows once)
+        hp::rope_rows(M.freq, g.head_dim / 2, pos0, 1, M.cs, s);
+        hp::rope_rows(M.freq_swa, g.gem_hd_swa / 2, pos0, 1, M.cs_swa, s);
+        M.cs_pos = pos0;
+    }
+    for (const Gem4Mtp::L& L : M.l) {
+        const auto& TL = F->L[(size_t) L.trunk];
+        // ---- attention over the trunk's rows before pos0
+        gf::rms_q8(M.hres, nullptr, L.attn_norm, eps, E, M.x, M.xq, s);
+        gf::MvJob jq = {L.q.p, M.xq, M.x, M.q, nullptr, 1.0f, L.q.type, E, H * L.hd};
+        if (!gf::mv(&jq, 1, s)) { err = "gemma4 mtp: q_proj"; return false; }
+        const hp::Rows hr{M.q, 0, nullptr, 0, nullptr, 0, L.q_norm, nullptr, nullptr, eps, H, 0, L.hd,
+                          L.swa ? M.cs_swa : M.cs, pos0, 1, 1, nullptr, nullptr, M.qr, 0, 0};
+        if (!hp::head_prep_rows(hr, s)) { err = "gemma4 mtp: the q heads' prep"; return false; }
+        const strata::kernels::gqad::Args da{M.qr, TL.kc, TL.vc, (int64_t) TL.lag_ring, H, L.kv, L.hd, pos0 - 1,
+                                             L.swa ? (int) g.n_swa - 1 : 0, 1.0f, G.dpart, G.dmax, M.ao,
+                                             L.swa ? 0 : G.kv};
+        if (!strata::kernels::gqad::attend(da, gem_cus_decode(), s)) { err = "gemma4 mtp: the attention"; return false; }
+        gf::quantize_q8_1(M.ao, M.aoq, H * L.hd, s);
+        gf::MvJob jo = {L.o.p, M.aoq, M.ao, M.mix, nullptr, 1.0f, L.o.type, H * L.hd, E};
+        if (!gf::mv(&jo, 1, s)) { err = "gemma4 mtp: o_proj"; return false; }
+        gk::add_norm(M.hres, M.mix, nullptr, L.post_attn, eps, E, nullptr, s);
+        if (prof) F->mark("g4m_attn");
+        // ---- the GELU FFN
+        gf::rms_q8(M.hres, nullptr, L.ffn_norm, eps, E, M.x, M.xq, s);
+        gf::MvJob jf[2];
+        jf[0] = {L.gate.p, M.xq, M.x, M.gt, nullptr, 1.0f, L.gate.type, E, FF};
+        jf[1] = {L.up.p, M.xq, M.x, M.up, nullptr, 1.0f, L.up.type, E, FF};
+        if (!gf::mv(jf, 2, s)) { err = "gemma4 mtp: the FFN's gate / up"; return false; }
+        gf::swiglu_q8(M.gt, M.up, Glm5Geometry::kGeluLimit, FF, M.gq, s);
+        gf::MvJob jd = {L.down.p, M.gq, nullptr, M.mix, nullptr, 1.0f, L.down.type, FF, E};
+        if (!gf::mv(&jd, 1, s)) { err = "gemma4 mtp: the FFN's down"; return false; }
+        gk::add_norm(M.hres, M.mix, nullptr, L.post_ffw, eps, E, L.lsc, s);
+        if (prof) F->mark("g4m_ffn");
+    }
+    // ---- the head (its own tied rows) and h_next (into F->head_x: the chain's next step reads it there)
+    gf::rms_q8(M.hres, nullptr, M.out_norm, eps, E, M.x, M.xq, s);
+    gf::MvJob jh[2];
+    jh[0] = {M.head.p, M.xq, M.x, F->mtp_logits, nullptr, 1.0f, M.head.type, E, M.V};
+    jh[1] = {M.post.p, M.xq, M.x, F->head_x, nullptr, 1.0f, M.post.type, E, EB};
+    if (!gf::mv(jh, 2, s)) { err = "gemma4 mtp: the head / post_projection"; return false; }
+    if (prof) F->mark("g4m_head");
+    if (gk::launch_errors() != 0 || hp::launch_errors() != 0 || strata::kernels::gqad::launch_errors() != 0) {
+        err = "gemma4 mtp: a kernel launch failed";
+        return false;
+    }
+    return true;
 }
 
 }  // namespace strata::core

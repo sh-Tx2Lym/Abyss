@@ -1035,6 +1035,14 @@ public:
                        std::string& err);
     void gem4_win_w(int il, const float* w[6]) const;
     static bool gem4_window_env();
+    // the drafter (A40 ⑥, gemma4_fast_path.cu; STRATA_GEM4_MTP=<gemma4-assistant GGUF>, with the verify window): Google's
+    // 4-layer "assistant" - no K / V of its own, its window layers read the trunk's last window layer's ring and its full
+    // layer the trunk's last full layer's cache.  gem4_mtp_load after gem4_alloc; gem4_mtp_head one draft step's logits
+    // (F->mtp_logits) and its next h (into F->head_x) from the token tok_dev and the trunk's (or the last step's) h at
+    // position pos0 (the assistant's rule: every step of a chain at the pending position + 1)
+    bool gem4_mtp_load(const std::string& path, std::string& err);
+    bool gem4_mtp_head(int64_t pos0, const int* tok_dev, const float* h, std::string& err);
+    bool gem4_mtp_ready() const;
     // the prompt path (A40, gemma4_fast_path.cu; prefill_half's gem4 branches): gem4_prompt_ok - the projections have an
     // FP16 decode and the window layers' attention runs here; the mixer of a sub-batch (its K / V rows into the caches);
     // ffn_in - the attention's post norm into R, the dense FFN (its post-normed rows into mixer), the router's rx and

@@ -2239,6 +2239,13 @@ bool Glm5Model::verify_part_gem4(const std::vector<int32_t>& toks, int64_t p0, s
         return all ? gf::mvn(j, n, T, s) : gf::mvn_mv(j, n, T, s);
     };
     for (int t = 0; t < T; ++t) gk::scale(V->R + (size_t) t * ldr, g.gem_emb_scale, (int) E, s);
+    // (the drafter, A40 ⑥: the pending row cleared, and the window's start for the rewind's pending h -
+    // verify_rewind_q35's gemma4 return; without the drafter V->q35_p0 stays -1, the n-gram window as before)
+    if (q35_mtp_on()) {
+        if (!q35_mtp_pend_commit(toks[0], err)) return false;
+        V->q35_p0 = p0;
+        for (int t = 0; t < T; ++t) V->q35_toks[t] = toks[(size_t) t];
+    }
     for (int il = l0_; il < l1_; ++il) {
         const auto& Ly = F->L[(size_t) il];
         const float* w[6];
@@ -2810,6 +2817,7 @@ void Glm5Model::verify_rewind_q35(int64_t pos) {
             std::fprintf(stderr, "qwen35 mtp: the window's rows: %s\n", err.c_str());
         q35_mtp_pend_set(p0 + kept - 1, h + (size_t) (kept - 1) * E);
     }
+    if (g.gem4) return;   // (gemma4: no recurrent states - the rings are cut by position, the pending h above)
     if (kept >= T) return;   // (every column kept: the states are after the window already)
     if (g.ling) {
         verify_rewind_ling(kept);
