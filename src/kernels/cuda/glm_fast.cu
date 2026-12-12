@@ -4254,13 +4254,16 @@ __global__ void __launch_bounds__(256) moe_prefetch_kernel(MoeDev d, size_t n16)
 }
 
 // one block per SM, 16-byte loads: the PCIe pull measured 11.5 GB/s (a little over cudaMemcpy's 10.7)
-__device__ __forceinline__ void moe_fetch_body(const MoeDev& d, int k, size_t n16) {
+// blk / nblk: this block among the copying ones (-1: the whole grid - blockIdx.x of gridDim.x; A-45 moe_gate_up_behind
+// copies with the first blocks of its grid's row 0)
+__device__ __forceinline__ void moe_fetch_body(const MoeDev& d, int k, size_t n16, int blk = -1, int nblk = 0) {
+    const size_t b0 = blk >= 0 ? (size_t) blk : (size_t) blockIdx.x, nb = blk >= 0 ? (size_t) nblk : (size_t) gridDim.x;
     for (int i = 0; i < k; ++i) {
         const unsigned long long src = d.fetch_src[i];
         if (src == 0ull) continue;
         const uint4* s = (const uint4*) src;
         uint4* t = (uint4*) d.plan_ptr[i];
-        for (size_t j = blockIdx.x * (size_t) blockDim.x + threadIdx.x; j < n16; j += (size_t) gridDim.x * blockDim.x)
+        for (size_t j = b0 * blockDim.x + threadIdx.x; j < n16; j += nb * blockDim.x)
             t[j] = s[j];
     }
 }
@@ -4277,7 +4280,8 @@ __global__ void __launch_bounds__(256) moe_fetch_kernel(MoeDev d, int k, size_t 
 // whole blobs, as above.  A bit that never comes (a dead host) gives up after ~60 s like moe_wait.
 // gu / uu / dn: the gate, up and down parts' bytes (uu == gu but in a mixed gate/up layer)
 __device__ void moe_fetch_stream_body(const MoeDev& d, int k, size_t n16, unsigned long long gu, unsigned long long dn,
-                                      int rch, unsigned int s_need, unsigned long long uu) {
+                                      int rch, unsigned int s_need, unsigned long long uu, int blk = -1, int nblk = 0) {
+    const int b0 = blk >= 0 ? blk : (int) blockIdx.x, nb = blk >= 0 ? nblk : (int) gridDim.x;
     const volatile MoeResponse* r = s_need != 0u ? (const volatile MoeResponse*) d.resp + (s_need % kCpuAnswers) : nullptr;
     const unsigned int sm = r != nullptr ? r->stream_mask : 0u;
     for (int i = 0; i < k; ++i) {
@@ -4288,11 +4292,11 @@ __device__ void moe_fetch_stream_body(const MoeDev& d, int k, size_t n16, unsign
         if (((sm >> i) & 1u) == 0u) {
             const uint4* s4 = (const uint4*) s;
             uint4* t4 = (uint4*) t;
-            for (size_t j = blockIdx.x * (size_t) blockDim.x + threadIdx.x; j < n16; j += (size_t) gridDim.x * blockDim.x)
+            for (size_t j = (size_t) b0 * blockDim.x + threadIdx.x; j < n16; j += (size_t) nb * blockDim.x)
                 t4[j] = s4[j];
             continue;
         }
-        for (int bit = blockIdx.x; bit < 3 * rch; bit += gridDim.x) {
+        for (int bit = b0; bit < 3 * rch; bit += nb) {
             const int part = bit / rch, c = bit % rch;
             const unsigned long long len = part == 2 ? dn : part == 1 ? uu : gu;
             const unsigned long long piece = ((len + (unsigned long long) rch - 1) / rch + 4095ull) & ~4095ull;
@@ -4360,6 +4364,64 @@ __global__ void __launch_bounds__(256) moe_wait_fetch_kernel(MoeDev d, int n_emb
     }
     if (STREAM) moe_fetch_stream_body(d, k, n16, gu, dn, rch, need, uu);
     else moe_fetch_body(d, k, n16);
+}
+
+// A-45 (moe_gate_up_behind's phase 1): moe_wait_fetch_kernel's work by block blk of the first d.gu_fblk blocks of
+// moe_gate_up's row 0 - the same answer handling and the same copies (moe_fetch_*_body over those blocks)
+__device__ void gu_behind_fetch(const MoeDev& d, int blk) {
+    __shared__ unsigned int s_need;
+    if (threadIdx.x == 0) s_need = *d.wait_seq;
+    __syncthreads();
+    const unsigned int need = s_need;
+    if (need != 0u) {
+        volatile unsigned int* done = (volatile unsigned int*) d.wait_seq + 1;
+        if (blk == 0) {
+            moe_wait_apply(d, d.gu_embd, need);
+            __syncthreads();
+            if (threadIdx.x == 0) {
+                __threadfence();
+                *done = need;
+            }
+        } else {
+            if (threadIdx.x == 0) {
+                const long long t0 = clock64();   // bounded like moe_wait (~60 s)
+                while (*done != need) {
+                    if (clock64() - t0 > (1ll << 36)) break;
+                }
+                __threadfence();
+            }
+            __syncthreads();
+        }
+    }
+    if (d.gu_rch > 0) moe_fetch_stream_body(d, d.gu_k, (size_t) d.gu_n16, d.gu_gu, d.gu_dn, d.gu_rch, need, d.gu_uu, blk,
+                                            d.gu_fblk);
+    else moe_fetch_body(d, d.gu_k, (size_t) d.gu_n16, blk, d.gu_fblk);
+}
+
+// A-45: whether a routed expert's block of moe_gate_up_behind's phase d.gu_phase computes it - its slot, 0 if not.
+// Phase 1 takes the experts already in VRAM (no fetch source); a route the host answers (disk misses) waits first for
+// gu_behind_fetch's block 0 to apply the answer (the disk misses' sources, the disk lane's null entries), as the pull
+// blocks do.  Phase 2 takes the pulled ones (a source).  Thread 0 reads the plan past the L0 cache (volatile)
+__device__ unsigned long long gu_behind_take(const MoeDev& d, int ei) {
+    __shared__ unsigned long long s_ptr;
+    if (threadIdx.x == 0) {
+        if (d.gu_phase == 1) {
+            const unsigned int need = *(volatile const unsigned int*) d.wait_seq;
+            if (need != 0u) {
+                volatile const unsigned int* done = (volatile const unsigned int*) d.wait_seq + 1;
+                const long long t0 = clock64();   // bounded like moe_wait (~60 s)
+                while (*done != need) {
+                    if (clock64() - t0 > (1ll << 36)) break;
+                }
+                __threadfence();
+            }
+        }
+        const unsigned long long src = ((volatile const unsigned long long*) d.fetch_src)[ei];
+        const unsigned long long ptr = ((volatile const unsigned long long*) d.plan_ptr)[ei];
+        s_ptr = (src == 0ull) == (d.gu_phase == 1) ? ptr : 0ull;
+    }
+    __syncthreads();
+    return s_ptr;
 }
 
 // moe_wait_fetch over a verify window's columns in one launch (blockIdx.y the column, its plan in mds[y], device):
@@ -4452,8 +4514,14 @@ moe_gate_up_kernel(MoeDev d, int k, int n_embd, int n_ff, float limit,
     // colfast (a window's columns, STRATA_GLM_COLS_ORDER): the grid is (column, slot, chunk) instead of (chunk, slot,
     // column) - the columns' blocks of a row chunk run side by side, so an expert two columns share is read from DRAM
     // once and from L2 the second time.  Every block computes exactly what it did: only the launch order moves
+    // A-45 (d.gu_phase, moe_gate_up_behind; single-token grids only): phase 1's row 0 pulls the layer's misses (its
+    // first gu_fblk blocks; the rest leave at once), its expert rows are blockIdx.y - 1
+    if (d.gu_phase == 1 && blockIdx.y == 0) {
+        if ((int) blockIdx.x < d.gu_fblk) gu_behind_fetch(d, (int) blockIdx.x);
+        return;
+    }
     const bool cf = ca != nullptr && colfast != 0;
-    const int ei = blockIdx.y, chunk = cf ? (int) blockIdx.z : (int) blockIdx.x;
+    const int ei = (int) blockIdx.y - (d.gu_phase == 1 ? 1 : 0), chunk = cf ? (int) blockIdx.z : (int) blockIdx.x;
     const int n_chunks = cf ? (int) gridDim.z : (int) gridDim.x;
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
     // a window's columns in one grid (moe_gate_up_cols): column blockIdx.z's plan and buffers
@@ -4468,6 +4536,16 @@ moe_gate_up_kernel(MoeDev d, int k, int n_embd, int n_ff, float limit,
         if (sh_hq != nullptr) sh_hq = (const block_q8_1*) ((const uint8_t*) sh_hq + (size_t) col * shq_cs);
         if (sh_out != nullptr) sh_out += (size_t) col * out_cs;
     }
+    // A-45: the shared expert in phase 1 only; a routed one in the phase that takes it (gu_behind_take)
+    unsigned long long ptr_b = 0ull;
+    if (d.gu_phase != 0) {
+        if (ei == k) {
+            if (d.gu_phase == 2) return;
+        } else {
+            ptr_b = gu_behind_take(d, ei);
+            if (ptr_b == 0ull) return;
+        }
+    }
 #if defined(STRATA_USE_HIP)
     if constexpr (!SPLIT)
 #endif
@@ -4480,7 +4558,7 @@ moe_gate_up_kernel(MoeDev d, int k, int n_embd, int n_ff, float limit,
         }
         return;
     }
-    const unsigned long long ptr = plan_ptr[ei];
+    const unsigned long long ptr = d.gu_phase != 0 ? ptr_b : plan_ptr[ei];
     if (ptr == 0ull) return;
     __shared__ float sg[GU_ROWS], su[GU_ROWS];
     __shared__ uint32_t s_tab[TabWords<TG>::n > 0 ? TabWords<TG>::n : 1];
@@ -6384,12 +6462,12 @@ void launch_expert_gu(const MoeDev& d, int k, int n_embd, int n_ff, float limit,
                const void* sh_down, int sh_type, const void* sh_hq, int n_ff_sh, float* sh_out, cudaStream_t s,
                const MoeCols& mc = MoeCols{}) {
     const bool shared = sh_down && sh_out;
-    const dim3 grid(n_ff / GU_ROWS, k + (shared && !SPLIT ? 1 : 0), (unsigned) mc.nc);
+    const dim3 grid(n_ff / GU_ROWS, k + (shared && !SPLIT ? 1 : 0) + (d.gu_phase == 1 ? 1 : 0), (unsigned) mc.nc);   // (A-45: row 0)
     pdl_launch(moe_gate_up_kernel<T, NW, LUT, GLOBAL, SPLIT, DIRECT, WIDE, MINWAVES>, grid, NW * 32, 0, s, d, shared ? k : k + 1, n_embd, n_ff,
         limit, (const block_q8_1*) xq, (block_q8_1*) hq, (const uint8_t*) sh_down, sh_type,
         (const block_q8_1*) sh_hq, n_ff_sh, sh_out, mc.ca, mc.xq_cs, mc.hq_cs, mc.shq_cs, mc.out_cs, 0);
     if constexpr (SPLIT) {
-        for (int c = 0; shared && c < mc.nc; ++c)
+        for (int c = 0; shared && d.gu_phase != 2 && c < mc.nc; ++c)
             rdna_shared_down_kernel<<<(n_embd + 7) / 8, 256, 0, s>>>(
                 (const uint8_t*) sh_down, sh_type, (const block_q8_1*) ((const uint8_t*) sh_hq + (size_t) c * mc.shq_cs),
                 n_ff_sh, n_embd, sh_out + (size_t) c * mc.out_cs);
@@ -6418,7 +6496,7 @@ bool gate_up_mixed(int gu_type, int up_type, const MoeDev& d, int k, int n_embd,
     const bool sh = sh_down != nullptr && sh_out != nullptr;
     const int cf = mc.ca != nullptr && mc.nc > 1 && cols_order_env() ? 1 : 0;
     const dim3 grid = cf ? dim3((unsigned) mc.nc, (unsigned) (k + (sh ? 1 : 0)), (unsigned) (n_ff / GU_ROWS))
-                         : dim3((unsigned) (n_ff / GU_ROWS), (unsigned) (k + (sh ? 1 : 0)), (unsigned) mc.nc);
+                         : dim3((unsigned) (n_ff / GU_ROWS), (unsigned) (k + (sh ? 1 : 0) + (d.gu_phase == 1 ? 1 : 0)), (unsigned) mc.nc);
     const auto* X = (const block_q8_1*) xq;
     auto* H = (block_q8_1*) hq;
     const auto* SD = (const uint8_t*) sh_down;
@@ -6492,7 +6570,7 @@ void gate_up_impl(int gu_type, const MoeDev& d, int k, int n_embd, int n_ff, flo
     const bool sh = sh_down != nullptr && sh_out != nullptr;
     const int cf = mc.ca != nullptr && mc.nc > 1 && cols_order_env() ? 1 : 0;
     const dim3 grid = cf ? dim3((unsigned) mc.nc, (unsigned) (k + (sh ? 1 : 0)), (unsigned) (n_ff / GU_ROWS))
-                         : dim3((unsigned) (n_ff / GU_ROWS), (unsigned) (k + (sh ? 1 : 0)), (unsigned) mc.nc);
+                         : dim3((unsigned) (n_ff / GU_ROWS), (unsigned) (k + (sh ? 1 : 0) + (d.gu_phase == 1 ? 1 : 0)), (unsigned) mc.nc);
     const auto* X = (const block_q8_1*) xq;
     auto* H = (block_q8_1*) hq;
     const auto* SD = (const uint8_t*) sh_down;
@@ -6516,6 +6594,30 @@ void moe_gate_up(int gu_type, const MoeDev& d, int k, int n_embd, int n_ff, floa
                  const void* sh_down, int sh_type, const void* sh_hq, int n_ff_sh, float* sh_out, cudaStream_t s,
                  int up_type) {
     gate_up_impl(gu_type, d, k, n_embd, n_ff, limit, xq, hq, sh_down, sh_type, sh_hq, n_ff_sh, sh_out, s, MoeCols{},
+                 up_type);
+}
+
+void moe_gate_up_behind(int gu_type, const MoeDev& d, int k, int n_embd, int n_ff, float limit, const void* xq, void* hq,
+                        const void* sh_down, int sh_type, const void* sh_hq, int n_ff_sh, float* sh_out, cudaStream_t s,
+                        int up_type, size_t blob_bytes, size_t gu_bytes, size_t dn_bytes, int n_chunks, size_t up_bytes,
+                        int fetch_blocks) {
+    if (up_bytes == 0) up_bytes = gu_bytes;
+    const bool stream = n_chunks > 0 && gu_bytes > 0 && dn_bytes > 0;   // (moe_wait_fetch's choice)
+    MoeDev d1 = d;
+    d1.gu_phase = 1;
+    d1.gu_fblk = std::max(1, std::min(fetch_blocks, n_ff / GU_ROWS));
+    d1.gu_k = k;
+    d1.gu_embd = n_embd;
+    d1.gu_n16 = (blob_bytes + 15) / 16;
+    d1.gu_rch = stream ? n_chunks : 0;
+    d1.gu_gu = stream ? gu_bytes : 0;
+    d1.gu_dn = stream ? dn_bytes : 0;
+    d1.gu_uu = stream ? up_bytes : 0;
+    gate_up_impl(gu_type, d1, k, n_embd, n_ff, limit, xq, hq, sh_down, sh_type, sh_hq, n_ff_sh, sh_out, s, MoeCols{},
+                 up_type);
+    MoeDev d2 = d;
+    d2.gu_phase = 2;
+    gate_up_impl(gu_type, d2, k, n_embd, n_ff, limit, xq, hq, sh_down, sh_type, sh_hq, n_ff_sh, sh_out, s, MoeCols{},
                  up_type);
 }
 
