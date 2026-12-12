@@ -234,6 +234,10 @@ bool Glm5Model::ekv_kv_setup(const std::vector<size_t>& rows, std::vector<void*>
     ptrs.clear();
     const char* ev = getenv("STRATA_GLM_KV_ELASTIC");
     if (ev != nullptr && ev[0] != '\0' && std::atoi(ev) == 0) return false;   // --kv-elastic 0: the fixed layout
+#if defined(STRATA_USE_HIP)
+    // local/hip-elastic: on HIP only when asked for (--kv-elastic 1 / 2 in the config); the default stays fixed
+    if (ev == nullptr || ev[0] == '\0') return false;
+#endif
     if (rows.empty()) return false;
     const int64_t ctx = std::max<int64_t>(max_ctx_, 1), kmin = ekv_min_tokens();
     const auto fixed = [&](const char* why) {
