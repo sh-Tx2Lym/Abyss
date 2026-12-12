@@ -38,6 +38,7 @@
 #include "strata/kernels/dsv41_fast.hpp"
 #include "strata/kernels/dsv4_fast.hpp"
 #include "strata/kernels/gdn.hpp"
+#include "strata/kernels/gemma4_fast.hpp"
 #include "strata/kernels/glm_fast.hpp"
 #include "strata/kernels/token_ban.hpp"
 #include "strata/kernels/laguna_fast.hpp"
@@ -171,6 +172,7 @@ struct VerifyBuf {
     float *q35_z = nullptr, *q35_o = nullptr, *q35_y = nullptr, *q35_qf = nullptr, *q35_k = nullptr, *q35_v = nullptr,
           *q35_q = nullptr, *q35_ao = nullptr, *q35_shg = nullptr, *q35_part = nullptr;
     float* lag_part = nullptr;                // laguna: the attention's key-split scratch over the columns
+    float *gem_rx = nullptr, *gem_d1 = nullptr;   // gemma4: the router's input, the dense FFN's post-normed rows (A40)
     void *q35_yq = nullptr, *q35_aoq = nullptr;
     float* lg_scr = nullptr;                  // ling: a column's KDA prep out (q | k | v) and its log decay (4 d_inner)
     // qwen4exp, a column each: the hyper-connection's normed streams (and q8_1), low rank, gates and the two injects;
@@ -227,7 +229,10 @@ bool Glm5Model::verify_ready() const {
         // every request, so OFF -> LOAD -> OFF switches them off and on)
         if (m->g_.memt && m->memt_using()) return false;
         if (m->g_.ernie) return false;   // (ERNIE-5.5: no verify window yet - every token on the token path)
-        if (m->g_.gem4) return false;    // (Gemma 4: no verify window yet - every token on the token path)
+        // (Gemma 4: the window opt-in - STRATA_GEM4_WINDOW=1, verify_part_gem4; one part, its scratch allocated)
+        if (m->g_.gem4 && (!gem4_window_env() || m->split_next_ != nullptr || m != this || F == nullptr ||
+                           F->gem4 == nullptr))
+            return false;
         // (inkling: its window opt-in - STRATA_INK_DRAFT=1, ink_window; one part, no prefetch / lookahead)
         // (--parallel's lanes: the batch steps are windows too - ink_batch_step)
         if (m->g_.ink && (!(ink_draft_env() || inkd_ != nullptr || ink_par_ > 1) || m->split_next_ != nullptr || m != this))
@@ -341,7 +346,8 @@ bool Glm5Model::verify_alloc(std::string& err) {
         f(V->q35_qf, 2 * HD); f(V->q35_k, KV); f(V->q35_v, KV); f(V->q35_q, HD); f(V->q35_ao, HD); b(V->q35_aoq, HD / 32 * kQ8);
         f(V->q35_shg, 1);
         ok = ok && cudaMalloc((void**) &V->q35_part,
-                              (g.ling ? (size_t) 64   // (ling: its MLA attends with ling_sc_ / ling_part_)
+                              (g.ling || g.gem4 ? (size_t) 64   // (ling: its MLA attends with ling_sc_ / ling_part_;
+                                                                // gemma4: gqad::attend with its own split rows)
                                       : q35::attn_window_floats(g.n_head, (int) D, (int) std::max<int64_t>(max_ctx_, 1), (int) TM)) *
                                   sizeof(float)) == cudaSuccess;
         if (ok && g.ling) {   // ling: a column's KDA scratch, the dense lead layers' FFN rows
@@ -425,10 +431,11 @@ bool Glm5Model::verify_alloc(std::string& err) {
         ok = cudaMalloc((void**) &V->lag_part, strata::kernels::lag::attn_part_floats(TM, g.n_head,
                                                                                     strata::kernels::lag::kMaxSplits) *
                                                    sizeof(float)) == cudaSuccess;
-    if (ok && (g.q35_dense() || g.laguna)) {   // the dense qwen35's FFN a column (laguna's layer 0): gate / up rows and the q8_1 h for down
-        f(V->glm_dg, (size_t) g.n_ff_dense); f(V->glm_du, (size_t) g.n_ff_dense);
+    if (ok && (g.q35_dense() || g.laguna || g.gem4)) {   // the dense qwen35's FFN a column (laguna's layer 0; every gemma4
+        f(V->glm_dg, (size_t) g.n_ff_dense); f(V->glm_du, (size_t) g.n_ff_dense);   // layer's): gate / up rows, h's q8_1
         b(V->glm_dhq, (size_t) g.n_ff_dense / 32 * kQ8);
     }
+    if (ok && g.gem4) { f(V->gem_rx, E); f(V->gem_d1, E); }
     V->st[0] = fast_->cs;
     for (int t = 0; t < TM && ok; ++t) {
         if (t > 0) ok = cudaStreamCreateWithFlags(&V->st[t], cudaStreamNonBlocking) == cudaSuccess;
@@ -817,13 +824,14 @@ bool Glm5Model::verify_moe_router(int il, int tb, int T, cudaStream_t s, std::st
     const int E = g.n_embd, FFs = g.n_ff_exp * g.n_shared;
     const size_t q8e = (size_t) (E / 32) * kQ8;
     gf::MvJob j[3];
-    j[0] = {Ly.router, nullptr, V->x + (size_t) tb * E, V->rlog + (size_t) tb * g.n_expert, nullptr, 1.0f,
-            Ly.router_type, E, g.n_expert};   // (as fast_moe: deepseek4's BF16, deepseek41's F32)
+    // (gemma4: the router reads its own input - rms(R) * scale / sqrt(n_embd), gem_rx - as fast_moe's moe_rx)
+    j[0] = {Ly.router, nullptr, (g.gem4 ? V->gem_rx : V->x) + (size_t) tb * E, V->rlog + (size_t) tb * g.n_expert, nullptr,
+            1.0f, Ly.router_type, E, g.n_expert};   // (as fast_moe: deepseek4's BF16, deepseek41's F32)
     j[1] = {Ly.sh_gate.q, (uint8_t*) V->xq + tb * q8e, nullptr, V->sh_g + (size_t) tb * FFs, nullptr, 1.0f,
             Ly.sh_gate.type, E, FFs};
     j[2] = {Ly.sh_up.q, (uint8_t*) V->xq + tb * q8e, nullptr, V->sh_u + (size_t) tb * FFs, nullptr, 1.0f,
             Ly.sh_up.type, E, FFs};
-    const int nj = verify_sh_late() && FFs > 0 ? 1 : 3;
+    const int nj = (verify_sh_late() && FFs > 0) || g.gem4 ? 1 : 3;   // (gemma4: no shared expert - the router alone)
     if (!(g.arch == 0 || g.ink || g.ling ? glm_mvn(j, nj, T, s) : g.q4x ? q4x_mvn(j, nj, T, s) : g.dsv4() ? ds_mvn(j, nj, T, s) : gf::mvn(j, nj, T, s))) { err = "deepseek4 verify: router / shared expert"; return false; }
     return true;
 }
@@ -1266,6 +1274,7 @@ bool Glm5Model::verify(const std::vector<int32_t>& toks, std::string& err) {
               : g.ink ? m->verify_part_ink(toks, p0, err)
               : g.v41 ? m->verify_part_v41(toks, p0, err) : g.q4x ? m->verify_part_q4x(toks, p0, err)
               : g.ling ? m->verify_part_ling(toks, p0, err)
+              : g.gem4 ? m->verify_part_gem4(toks, p0, err)
               : g.qwen35() ? m->verify_part_q35(toks, p0, err)
                                                                        : m->verify_part(toks, p0, err))) return false;
     }
@@ -2196,6 +2205,91 @@ bool Glm5Model::verify_part_ink(const std::vector<int32_t>& toks, int64_t p0, st
     };
     if (!ink_window(toks, p0, io, err)) return false;
     if (F->prof_on) F->mark("v_head");
+    cudaEventRecord(V->done, s);
+    return true;
+}
+
+// gemma4's window (A40, one part, batched; STRATA_GEM4_WINDOW=1): fast_gem4_layers over the T columns - the norms the
+// row kernels (a block a row: the decode's are row 0 of them), the attention gem4_win_attn (the projections over the
+// columns, the head prep of the T rows, gqad::attend a column), the dense FFN's GEMVs over the columns, the MoE
+// verify_moe's (the router reading gem_rx), the head over the columns and the final softcap.  Nothing to rewind: the
+// caches are written at their position's row (the window layers' rings have kVerifyMax - 1 spare rows) and the
+// attention cuts by position
+bool Glm5Model::verify_part_gem4(const std::vector<int32_t>& toks, int64_t p0, std::string& err) {
+    namespace gk = strata::kernels::gem4;
+    FastState* F = fast_;
+    auto* V = (VerifyBuf*) vb_;
+    const Glm5Geometry& g = g_;
+    cudaStream_t s = F->cs;
+    const int T = V->T;
+    const size_t E = (size_t) g.n_embd;
+    const int64_t ldr = (int64_t) 2 * E;   // (column t's residual: V->R + t 2 E, as qwen35's)
+    const float eps = g.norm_eps, inv_sqrt_e = 1.0f / std::sqrt((float) E);
+    const bool prof = F->prof_on;
+    const auto mark = [&](const char* n) { if (prof) F->mark(n); };
+    mark("v_start");
+    const auto norm_cols = [&](const float* w, float* x, void* xq) {
+        gf::rms_q8_rows(V->R, ldr, nullptr, (int64_t) E, w, eps, (int) E, x, (int64_t) E, xq, (int64_t) (E / 32), T, s);
+    };
+    // the GEMVs over the columns (gem4_win_attn's rule): mvn where it has the type, else mv()'s sums a column
+    static const bool exact = [] { const char* v = getenv("STRATA_GEM4_VERIFY_EXACT"); return v != nullptr && std::atoi(v) != 0; }();
+    const auto mvc = [&](const gf::MvJob* j, int n) {
+        bool all = !exact;
+        for (int i = 0; i < n && all; ++i) all = gf::mvn_supported(j[i].type);
+        return all ? gf::mvn(j, n, T, s) : gf::mvn_mv(j, n, T, s);
+    };
+    for (int t = 0; t < T; ++t) gk::scale(V->R + (size_t) t * ldr, g.gem_emb_scale, (int) E, s);
+    for (int il = l0_; il < l1_; ++il) {
+        const auto& Ly = F->L[(size_t) il];
+        const float* w[6];
+        gem4_win_w(il, w);   // post1, pre2, post2, postf, the router's scale, the layer's scale
+        // ---- attention: R += rms(attn(rms(R) attn_norm)) post_attention_norm
+        norm_cols(Ly.attn_norm, V->x, V->xq);
+        if (!gem4_win_attn(il, p0, T, V->x, V->xq, V->mixer, s, err)) return false;
+        gk::add_norm_rows(V->R, ldr, V->mixer, nullptr, (int64_t) E, Ly.post_norm, eps, (int) E, nullptr, T, s);
+        mark("v_attn");
+        // ---- the dense FFN: d1 = rms(down(gelu(gate x1) up x1)) post_ffw_norm_1
+        norm_cols(Ly.ffn_norm, V->x, V->xq);
+        {
+            const int FF = g.n_ff_dense;
+            gf::MvJob jd[2];
+            jd[0] = {Ly.ffn_gate.q, V->xq, V->x, V->glm_dg, nullptr, 1.0f, Ly.ffn_gate.type, (int) E, FF};
+            jd[1] = {Ly.ffn_up.q, V->xq, V->x, V->glm_du, nullptr, 1.0f, Ly.ffn_up.type, (int) E, FF};
+            if (!mvc(jd, 2)) { err = "gemma4 verify: the dense FFN's gate / up"; return false; }
+            const bool hf = Ly.ffn_down.type == gf::kTypeBF16 || Ly.ffn_down.type == gf::kTypeF32;
+            if (hf) gf::swiglu_f32(V->glm_dg, V->glm_du, g.swiglu_shexp, T * FF, V->glm_dg, s);   // (kGeluLimit: GELU)
+            else gf::swiglu_q8(V->glm_dg, V->glm_du, g.swiglu_shexp, T * FF, V->glm_dhq, s);
+            gf::MvJob dn = {Ly.ffn_down.q, V->glm_dhq, hf ? V->glm_dg : nullptr, V->ffn, nullptr, 1.0f, Ly.ffn_down.type,
+                            FF, (int) E};
+            if (!mvc(&dn, 1)) { err = "gemma4 verify: the dense FFN's down"; return false; }
+            gk::norm_rows(V->ffn, (int64_t) E, w[0], 1.0f, eps, (int) E, V->gem_d1, (int64_t) E, T, s);
+        }
+        mark("v_dense");
+        // ---- the MoE: the router on rms(R) scale / sqrt(n_embd), the experts on rms(R) pre_ffw_norm_2
+        gk::norm_rows(V->R, ldr, w[4], inv_sqrt_e, eps, (int) E, V->gem_rx, (int64_t) E, T, s);
+        norm_cols(w[1], V->x, V->xq);
+        if (!verify_moe(il, 0, T, toks, s, nullptr, nullptr, err)) return false;
+        mark("v_moe");
+        // ---- R = (R + rms(d1 + rms(moe) post_ffw_norm_2) post_ffw_norm) layer_output_scale
+        gk::norm_rows(V->ffn, (int64_t) E, w[2], 1.0f, eps, (int) E, V->mixer, (int64_t) E, T, s);
+        gk::add_norm_rows(V->R, ldr, V->gem_d1, V->mixer, (int64_t) E, w[3], eps, (int) E, w[5], T, s);
+    }
+    // ---- the head: rms(R) output_norm, the tied output rows over the columns, the softcap, the argmax a column
+    const auto nw = w_.find("output_norm.weight");
+    if (nw == w_.end()) { err = "gemma4 verify: output_norm.weight"; return false; }
+    norm_cols(nw->second, V->head_x, V->head_xq);
+    const WSlot& ow = ws_map_.at("output.weight");
+    gf::MvJob o = {ow.q, V->head_xq, V->head_x, V->logits, nullptr, 1.0f, ow.type, (int) E, g.n_vocab};
+    if (!mvc(&o, 1)) { err = "gemma4 verify: the output head"; return false; }
+    strata::kernels::ink::softcap(V->logits, (int64_t) T * g.n_vocab, g.ink_softcap, s);
+    if (F->zero_copy) {
+        for (int t = 0; t < T; ++t) gf::argmax(V->logits + (size_t) t * g.n_vocab, g.n_vocab, V->tok_hd + t, s);
+    } else {
+        for (int t = 0; t < T; ++t) gf::argmax(V->logits + (size_t) t * g.n_vocab, g.n_vocab, V->tok + t, s);
+        cudaMemcpyAsync(V->tok_h, V->tok, (size_t) T * sizeof(int), cudaMemcpyDeviceToHost, s);
+    }
+    mark("v_head");
+    if (gk::launch_errors() != 0) { err = "gemma4 verify: a kernel launch failed"; return false; }
     cudaEventRecord(V->done, s);
     return true;
 }
