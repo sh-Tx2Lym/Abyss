@@ -1028,6 +1028,13 @@ public:
     bool fast_gem4_layers(int64_t p, std::string& err);
     void gem4_free();
     size_t gem4_ring_bytes(int il) const;   // (a window layer's K ring, as many bytes again for V; 0 for a full layer)
+    // the verify window (A40, dsv4_verify.cu's verify_part_gem4; STRATA_GEM4_WINDOW=1): a layer's attention over T columns
+    // (the projections over the columns, the head prep of T rows, gqad::attend a column) into mixer [T][n_embd], and the
+    // layer's own norm weights (post1, pre2, post2, postf, router scale, layer scale)
+    bool gem4_win_attn(int il, int64_t p0, int T, const float* x, const void* xq, float* mixer, cudaStream_t s,
+                       std::string& err);
+    void gem4_win_w(int il, const float* w[6]) const;
+    static bool gem4_window_env();
     // the prompt path (A40, gemma4_fast_path.cu; prefill_half's gem4 branches): gem4_prompt_ok - the projections have an
     // FP16 decode and the window layers' attention runs here; the mixer of a sub-batch (its K / V rows into the caches);
     // ffn_in - the attention's post norm into R, the dense FFN (its post-normed rows into mixer), the router's rx and
@@ -1273,6 +1280,7 @@ public:
     bool verify_part_v41(const std::vector<int32_t>& toks, int64_t p0, std::string& err);   // deepseek41's (one part)
     bool verify_part_q35(const std::vector<int32_t>& toks, int64_t p0, std::string& err);   // qwen35moe's (one part)
     bool verify_part_ink(const std::vector<int32_t>& toks, int64_t p0, std::string& err);   // inkling's (one part)
+    bool verify_part_gem4(const std::vector<int32_t>& toks, int64_t p0, std::string& err);   // gemma4's (one part, A40)
     void verify_rewind_q35(int64_t pos);   // qwen35moe: the recurrent states back to after the kept columns
     // glm5-next (GLM-5.3-Flash) on one part, STRATA_GLM_WINDOW=1 (dsv4_verify.cu): the token path's layers over the
     // columns - the dense GEMVs one mvn_mv launch (mv()'s bits), the KDA columns through the token path's own

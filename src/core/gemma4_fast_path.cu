@@ -80,6 +80,11 @@ struct Gem4 {
     int* qhi_d = nullptr;
     int qhi_cap = 0;
     std::vector<int> qhi_h;
+    // the verify window (A40, gem4_win_attn): its columns' q / k / v, roped q, heads' output (and q8_1), the RoPE rows
+    // of each kind (written at the window's first layer of the kind) - allocated at the first window (owned)
+    float *wq = nullptr, *wk = nullptr, *wv = nullptr, *wqr = nullptr, *wao = nullptr;
+    void* waoq = nullptr;
+    float2 *wcs = nullptr, *wcs_swa = nullptr;
 };
 
 namespace {
@@ -181,9 +186,13 @@ bool Glm5Model::gem4_alloc(std::string& err) {
     }
     Gem4& G = *F->gem4;
     const int64_t ctx = std::max<int64_t>(max_ctx_, 1);
+    // a window layer's ring: its n_swa rows - with the verify window (STRATA_GEM4_WINDOW=1) kVerifyMax - 1 more, so a
+    // window's new rows do not overwrite the keys its first column still sees (the attention cuts the window by
+    // position, gqad::attend; the old attend - STRATA_GEM4_ATTEND_OLD - needs ring = window and is off then)
+    const int64_t swa_rows = std::min<int64_t>(ctx, (int64_t) g.n_swa + (gem4_window_env() ? kVerifyMax - 1 : 0));
     const int H = g.n_head, HDm = std::max(g.head_dim, g.gem_hd_swa);
     const int KVm = std::max(g.attn_head_kv * g.head_dim, g.gem_kv_swa * g.gem_hd_swa);
-    G.att_floats = std::max(gk::attend_floats(H, g.head_dim, ctx), gk::attend_floats(H, g.gem_hd_swa, std::min<int64_t>(ctx, g.n_swa)));
+    G.att_floats = std::max(gk::attend_floats(H, g.head_dim, ctx), gk::attend_floats(H, g.gem_hd_swa, swa_rows));
     // --kv int8 (STRATA_GLM_KV_Q35=2): the full layers' rows int8 (hd + hd / 16 bytes against FP16's 2 hd); the window
     // layers' rings (25 x 1024 rows) stay FP16.  The other --kv formats are not served here
     {
@@ -199,7 +208,7 @@ bool Glm5Model::gem4_alloc(std::string& err) {
     };
     size_t cache = 0;
     for (int il = 0; il < g.n_layers; ++il) {
-        const size_t rows = (size_t) (g.gem_is_swa(il) ? std::min<int64_t>(ctx, g.n_swa) : ctx);
+        const size_t rows = (size_t) (g.gem_is_swa(il) ? swa_rows : ctx);
         cache += 2 * al(rows * row_b(il));
     }
     const size_t E = (size_t) g.n_embd;
@@ -229,7 +238,7 @@ bool Glm5Model::gem4_alloc(std::string& err) {
     for (int il = 0; il < g.n_layers; ++il) {
         auto& Ly = F->L[(size_t) il];
         const auto& L = G.l[(size_t) il];
-        Ly.lag_ring = (int) (g.gem_is_swa(il) ? std::min<int64_t>(ctx, g.n_swa) : ctx);
+        Ly.lag_ring = (int) (g.gem_is_swa(il) ? swa_rows : ctx);
         (void) L;
         Ly.kc = (uint16_t*) take((size_t) Ly.lag_ring * row_b(il));   // (int8 rows: bytes behind the uint16_t pointer)
         Ly.vc = (uint16_t*) take((size_t) Ly.lag_ring * row_b(il));
@@ -273,7 +282,7 @@ bool Glm5Model::gem4_alloc(std::string& err) {
         for (int il = 0; il < g.n_layers; ++il) n_swa_l += g.gem_is_swa(il);
         std::fprintf(stderr, "gemma4: CUDA%d %d window layers (%d KV heads x %d, rings of %lld rows), %d full layers (%d KV "
                              "heads x %d, %d of %d RoPE pairs turning) - KV caches %.2f GB for %lld tokens%s\n",
-                     dev_, n_swa_l, g.gem_kv_swa, g.gem_hd_swa, (long long) std::min<int64_t>(ctx, g.n_swa),
+                     dev_, n_swa_l, g.gem_kv_swa, g.gem_hd_swa, (long long) swa_rows,
                      g.n_layers - n_swa_l, g.attn_head_kv, g.head_dim, turning, np, (double) cache / 1073741824.0,
                      (long long) ctx, G.kv == 2 ? " (--kv int8: the full layers' caches int8, the rings FP16)" : "");
     }
@@ -297,6 +306,97 @@ size_t Glm5Model::gem4_ring_bytes(int il) const {
     if (F == nullptr || F->gem4 == nullptr || !g_.gem_is_swa(il)) return 0;
     const auto& L = F->gem4->l[(size_t) il];
     return (size_t) F->L[(size_t) il].lag_ring * L.kv * L.hd * 2;
+}
+
+// ---------------------------------------------------------------- the verify window (A40)
+// STRATA_GEM4_WINDOW=1 (default off): Gemma 4's verify window - the engine's n-gram drafts (STRATA_DS4_SPEC) checked
+// T at a time (dsv4_verify.cu's verify_part_gem4); the window layers' rings get kVerifyMax - 1 spare rows (gem4_alloc)
+bool Glm5Model::gem4_window_env() {
+    static const bool on = [] { const char* v = getenv("STRATA_GEM4_WINDOW"); return v != nullptr && std::atoi(v) != 0; }();
+    return on;
+}
+
+void Glm5Model::gem4_win_w(int il, const float* w[6]) const {
+    const auto& L = fast_->gem4->l[(size_t) il];
+    w[0] = L.post1;
+    w[1] = L.pre2;
+    w[2] = L.post2;
+    w[3] = L.postf;
+    w[4] = L.rsc;
+    w[5] = L.lsc;
+}
+
+namespace {
+// the window's GEMVs: gf::mvn over the columns (the weights read once) where it has the type, else mv a column;
+// STRATA_GEM4_VERIFY_EXACT=1: mv()'s sums a column (on HIP mvn_mv is a mv a column - the weights read T times)
+bool gem_mvn(const gf::MvJob* j, int n, int T, cudaStream_t s) {
+    static const bool exact = [] { const char* v = getenv("STRATA_GEM4_VERIFY_EXACT"); return v != nullptr && std::atoi(v) != 0; }();
+    if (T == 1) return gf::mv(j, n, s);
+    bool all = !exact;
+    for (int i = 0; i < n && all; ++i) all = gf::mvn_supported(j[i].type);
+    if (all) return gf::mvn(j, n, T, s);
+    return gf::mvn_mv(j, n, T, s);
+}
+}  // namespace
+
+bool Glm5Model::gem4_win_attn(int il, int64_t p0, int T, const float* x, const void* xq, float* mixer, cudaStream_t s,
+                              std::string& err) {
+    FastState* F = fast_;
+    const Glm5Geometry& g = g_;
+    Gem4& G = *F->gem4;
+    const int E = g.n_embd, H = g.n_head, TM = kVerifyMax;
+    const int HDm = std::max(g.head_dim, g.gem_hd_swa);
+    const int KVm = std::max(g.attn_head_kv * g.head_dim, g.gem_kv_swa * g.gem_hd_swa);
+    if (G.wq == nullptr) {   // (the first window: its scratch)
+        const size_t qf = (size_t) TM * H * HDm, kf = (size_t) TM * KVm;
+        const size_t bytes = al(qf * 4) * 3 + al(kf * 4) * 2 + al(qf / 32 * 36) + al((size_t) TM * HDm / 2 * 8) * 2;
+        void* base = nullptr;
+        if (cudaMalloc(&base, bytes) != cudaSuccess) {
+            cudaGetLastError();
+            err = "gemma4 verify: the window's scratch did not allocate";
+            return false;
+        }
+        G.owned.push_back(base);
+        uint8_t* at = (uint8_t*) base;
+        const auto take = [&](size_t b) { uint8_t* p = at; at += al(b); return p; };
+        G.wq = (float*) take(qf * 4);
+        G.wqr = (float*) take(qf * 4);
+        G.wao = (float*) take(qf * 4);
+        G.wk = (float*) take(kf * 4);
+        G.wv = (float*) take(kf * 4);
+        G.waoq = take(qf / 32 * 36);
+        G.wcs = (float2*) take((size_t) TM * HDm / 2 * 8);
+        G.wcs_swa = (float2*) take((size_t) TM * HDm / 2 * 8);
+    }
+    const auto& Ly = F->L[(size_t) il];
+    const auto& L = G.l[(size_t) il];
+    const bool swa = Ly.lag_swa;
+    const int HD = L.hd, KV = L.kv;
+    // the projections over the columns (row t of q at wq + t H HD, of k / v at wk / wv + t KV HD)
+    gf::MvJob j[3];
+    int nj = 0;
+    j[nj++] = {Ly.aq.q, xq, x, G.wq, nullptr, 1.0f, Ly.aq.type, E, H * HD};
+    j[nj++] = {Ly.ak.q, xq, x, G.wk, nullptr, 1.0f, Ly.ak.type, E, KV * HD};
+    if (!L.v_is_k) j[nj++] = {Ly.av.q, xq, x, G.wv, nullptr, 1.0f, Ly.av.type, E, KV * HD};
+    if (!gem_mvn(j, nj, T, s)) { err = "gemma4 verify: the attention projections"; return false; }
+    float2* cs = swa ? G.wcs_swa : G.wcs;
+    if (il == (swa ? G.first_swa : G.first)) hp::rope_rows(swa ? G.freq_swa : G.freq, HD / 2, p0, T, cs, s);
+    // the head prep of the T rows: their K / V rows into the cache (ring rows (p0 + t) % lag_ring) before any column
+    // attends - column t sees positions <= p0 + t (gqad::attend cuts by position: a later column's row is not visible)
+    const hp::Rows hr{G.wq, (int64_t) H * HD, G.wk, (int64_t) KV * HD, L.v_is_k ? G.wk : G.wv, (int64_t) KV * HD,
+                      Ly.q_norm, Ly.k_norm, nullptr, g.norm_eps, H, KV, HD, cs, p0, T, Ly.lag_ring, Ly.kc, Ly.vc,
+                      G.wqr, (int64_t) H * HD, swa ? 0 : G.kv};
+    if (!hp::head_prep_rows(hr, s)) { err = "gemma4 verify: the head prep"; return false; }
+    for (int t = 0; t < T; ++t) {
+        const strata::kernels::gqad::Args da{G.wqr + (size_t) t * H * HD, Ly.kc, Ly.vc, (int64_t) Ly.lag_ring, H, KV, HD,
+                                             p0 + t, swa ? (int) g.n_swa : 0, 1.0f, G.dpart, G.dmax,
+                                             G.wao + (size_t) t * H * HD, swa ? 0 : G.kv};
+        if (!strata::kernels::gqad::attend(da, gem_cus_decode(), s)) { err = "gemma4 verify: the attention"; return false; }
+    }
+    gf::quantize_q8_1(G.wao, G.waoq, T * H * HD, s);
+    gf::MvJob o = {Ly.out.q, G.waoq, G.wao, mixer, nullptr, 1.0f, Ly.out.type, H * HD, E};
+    if (!gem_mvn(&o, 1, T, s)) { err = "gemma4 verify: the attention output"; return false; }
+    return true;
 }
 
 bool Glm5Model::fast_gem4_layers(int64_t p, std::string& err) {
@@ -338,7 +438,9 @@ bool Glm5Model::fast_gem4_layers(int64_t p, std::string& err) {
         // the attention: the part gqad::attend (flash-decode: the G heads share the K / V rows, two launches); the
         // positions p - n_swa + 1 .. p of a window layer (its ring holds them).  STRATA_GEM4_ATTEND_OLD=1: gemma4_fast's
         // attend (score / softmax / pv / combine) as before A40
-        static const bool att_old = [] { const char* v = getenv("STRATA_GEM4_ATTEND_OLD"); return v != nullptr && std::atoi(v) != 0; }();
+        // (not with the verify window's wider rings: the old attend reads the ring's every row)
+        static const bool att_old = [] { const char* v = getenv("STRATA_GEM4_ATTEND_OLD"); return v != nullptr && std::atoi(v) != 0; }() &&
+                                    !gem4_window_env();
         const strata::kernels::gqad::Args da{G.qr, Ly.kc, Ly.vc, (int64_t) Ly.lag_ring, H, KV, HD, p, swa ? (int) g.n_swa : 0,
                                              1.0f, G.dpart, G.dmax, G.ao, swa ? 0 : G.kv};
         // (the old attend reads FP16 rows only: not with --kv int8's full layers)
