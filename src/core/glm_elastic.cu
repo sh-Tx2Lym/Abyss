@@ -265,6 +265,14 @@ bool Glm5Model::ekv_kv_setup(const std::vector<size_t>& rows, std::vector<void*>
     size_t gran = 0;
     if (v.gran(&gran, &p, CU_MEM_ALLOC_GRANULARITY_MINIMUM) != CUDA_SUCCESS || gran == 0)
         return fixed("no allocation granularity");
+#if defined(STRATA_USE_HIP)
+    // local/hip-elastic: HIP's minimum is 4 KiB (CUDA's 2 MiB) - the pool's 3 GB became ~800K pieces, a minute to
+    // unmap at exit and seconds on every give-back.  The recommended one (2 MiB) is CUDA's minimum.
+    {
+        size_t rec = 0;
+        if (v.gran(&rec, &p, hipMemAllocationGranularityRecommended) == CUDA_SUCCESS && rec > gran) gran = rec;
+    }
+#endif
     auto* E = new ElasticKv();
     E->dev = dev_;
     E->gran = gran;
