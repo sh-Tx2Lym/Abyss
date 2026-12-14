@@ -7,6 +7,52 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.265 - 2026-12-14
+
+Fixes, most of them found in Project Maya's and Strata's latest changes (both MIT) and written for Abyss.
+- **A STOP right after a request is not lost** (Strata #8275): the engine's reader cleared the stop when the main
+  loop took the GEN line, so a STOP that came in between was dropped and the cancelled answer ran to max_tokens,
+  holding up the next request. The reader now clears it when it queues a GEN. A STOP while a drafter (MTP / DFlash)
+  is drafting reports `cancel` (it said `length`).
+- **GLM / DeepSeek V4.1: a possible freeze in the hc kernels** (Maya #1447): hc2 / hc3 wait at a grid barrier for all
+  their blocks, which needs the whole grid on the GPU at once; a normal launch does not promise that. They now start
+  by cooperative launch; when it is refused, the barrier-free kernel takes over (said once in the log). On an RTX
+  5090: the same tokens (md5) and the same speed for GLM-5.3-Flash and DeepSeek V4.1.
+- **native_experts.txt v4 rows:** a layer whose gate, up and down sit in different GGUF shards (GLM-5.3-Flash
+  32G96G's layer 23, ggml-org's Qwen4 Q4_K_M's layer 36) was read from its first shard only by the arena filled from
+  the GGUF (a native pack without experts.bin on the `--pack` path; `--glm-pack` was not affected). Each role is read
+  from its own shard now (Maya 11608f92); `file_expert_source_test` covers it.
+- **Setup on a non-English Windows / AMD:** a tool's output is read as UTF-8 with a safe fallback (vswhere asked for
+  `-utf8`), and a GPU `product_name` that is not UTF-8 no longer stops the setup or the dashboard (Maya #1695, #1672).
+- **MCP servers do not inherit the server's secrets** (the idea of Strata #6358): variables named like `*TOKEN*`,
+  `*KEY*`, `*SECRET*`, `*PASSWORD*`, `*CREDENTIAL*`, `*AUTH*`, and proxy URLs with a password, are left out of the
+  environment an MCP server starts with. Give what it needs in its `"env"` (mcp_servers), or `"inherit_secrets": true`
+  for the old behaviour. [SETTINGS](docs/SETTINGS.md)
+- `/health` has `engine_alive` (false after the engine died; the next request starts it again) (Strata #7586).
+- A 1-token answer shows no decode rate (it read thousands of tok/s) (Strata #8545).
+- `s2_expert_grouped`: the q8 scale's fp16 bits through `f16_from_f32` - CUDA 12.9 / 13.0's ptxas can compile the old
+  form so that the low byte comes out 0 (Strata d6712de45; an experimental path only).
+
+## v1.3.264 - 2026-12-13
+
+AtomicChat's Qwen4-35B-A3B-Uncensored in setup (`--model qwen4-35b-unc`), and Q4_1 n-gram tables.
+- **[AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF)**
+  (Apache-2.0): Qwen4-35B-A3B with the refusals edited out by its maker. Setup takes AD-IQ4_XS by default (22.6 GB +
+  a 12.8 GB table), or `--quant AD-IQ3_S` / `AD-IQ2_XXS` / `AD-Q4_K_M` (19.6 / 11.6 / 24.5 GB + the table), pinned to
+  the commit checked (sizes and SHA-256), and writes MTP.
+- **The Repair LoRA merged:** the repo's output-layer adapter for its v6 GGUFs (rank 8, 4 MB). Abyss has no run-time
+  LoRA; the new `tools/q4_lora_merge.py` adds a llama.cpp LoRA GGUF into the weights once (W + alpha/rank * B A, the
+  tensor re-quantized as Q8_0 unless it is F32 / F16 / BF16 / Q8_0 already). Setup does it by default into
+  `<quant>-repair/`; `--no-repair` keeps the GGUF as it is. Against llama.cpp's `--lora`: KL 0.00006 (the adapter moves
+  the output 0.0092).
+- **Q4_1 n-gram tables** (AD-IQ4_XS's shard 2): `PleTable` reads them; `ple_rows_test` covers the decoder.
+- KL against llama.cpp (CPU, the same file; English / Japanese / code, 479 tokens each): AD-IQ4_XS 0.024, AD-Q4_K_M
+  0.023, AD-IQ3_S 0.037, AD-IQ2_XXS 0.061. llama.cpp's own CPU against CUDA: 0.026 (AD-IQ3_S), 0.035 (AD-IQ2_XXS; the
+  file moves with rounding - unsloth's UD-IQ2_XXS 0.0074 - and every dense tensor at Q8_0 still gave 0.042).
+- RTX 5090, 32K, 512 greedy tokens, mean of 2, n-gram / MTP tok/s: AD-IQ4_XS (Repair) code 262.9 / 300.0, Japanese
+  260.1 / 267.2, ~26 GB of VRAM; AD-IQ3_S 268.2 / 295.6, 262.4 / 265.0, ~23 GB; AD-IQ2_XXS 291.4 / 335.6,
+  283.4 / 277.8, ~16 GB; AD-Q4_K_M 273.3 / 308.8, 258.4 / 271.1, ~28 GB. The same tokens with and without MTP (md5).
+
 ## v1.3.263 - 2026-12-09
 
 AMD (HIP): `STRATA_Q4X_QSA_BATCH` on by default, as on NVIDIA (#72).
