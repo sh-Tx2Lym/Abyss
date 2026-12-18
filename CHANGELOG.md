@@ -7,6 +7,133 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.272 - 2026-12-18
+
+**Two more DeepSeek V4.1 1214 GGUFs in the setup, the 1017 / 1214 uncensoring files shipped (`--uncensor`), and a
+note: for review work the 1017 is the safer pick.**
+- AtomicChat's 1214 GGUFs (MIT): `./setup-deepseek.sh --model v41-1214-atomic` (Atomic-IQ2_XXS, 214 GB; `--quant
+  AD-IQ1_M`, 262 GB; pinned to commit `b26cf724`). peasantsmith's Maya GGUFs (MIT): `--model v41-1214-maya` (Maya-XS,
+  278 GB; `--quant Maya-S`, 311 GB; pinned to `44dab04a`). Both started and answered the 100 review items below on an
+  RTX 5090 + 121 GB RAM.
+- The packer's tokenizer reads Maya's GGUFs: the pre-tokenizer `deepseek3` is the same as `joyai-llm` (the same three
+  expressions, no clean_spaces), and the chat markers and image placeholders Maya marks USER_DEFINED are CONTROL, as
+  in the other V4.1 GGUFs (before: the pack stopped with "the 'deepseek3' pre-tokenizer is not transcribed").
+- Uncensoring DeepSeek V4.1 without building a file: `data/abl/dsv41-1017.abl` and `data/abl/dsv41-1214.abl` (82 KB
+  each), and the setup's `--uncensor` / `--no-uncensor` writes the one for the model's base into the config (or takes
+  it out); requests switch it (`"uncensor": false`). 1214 132G: JailbreakBench refusals 82.7% -> 3.7%, XSTest
+  over-refusal 4.4% -> 0%, MMLU 86.4% -> 85.4% (not significant), math and code unchanged, review items 83% -> 85%
+  ([UNCENSOR](docs/UNCENSOR.md), [docs/deepseek41](docs/deepseek41/README.md)).
+- #78: the 1214 misses more errors in review work than the 1017. On public data (ProcessBench, BIG-Bench Mistake) ten
+  1214 GGUFs score 81-86% against the 1017's 85-87%, with thinking on only the 1214 misses errors, and it thinks ~30%
+  less (0.70x; 0.71x at `reasoning_effort` max). It is in the weights, not the quantization: docs/deepseek41 now says
+  to use the 1017 for checking and review.
+
+## v1.3.271 - 2026-12-17
+
+**Kujirachan's Loyal 6GB CHiPS-Abliterated in the setup (beta), and a prompt that could wait for ever with
+STRATA_GLM_DISK_READERS fixed.**
+- Loyal 6GB CHiPS-Abliterated (Kujirachan, Apache-2.0, a preview: Loyal 6GB with six tensors rewritten to reduce
+  refusals; beta, NVIDIA): `./setup-deepseek.sh --model loyal6gb-chips` (the same-size file, 6.16 GB, every weight
+  ternary; `--quant Q8_0-edits`, 6.37 GB, the six tensors as Q8_0; pinned to commit `69fc5ea8`;
+  [MANUAL](docs/MANUAL.md#loyal-6gb-chips-abliterated-beta)), set up as Loyal 6GB. RTX 5090, 4K prompt + 512, median
+  of 3, 8K context, beside the original (176.2 tok/s): decode 183.7 / 180.8 tok/s with Qwen3.8-27B's NextN block; prompt
+  path against token path KL 0.00026 / 0.00025; against the original KL 0.0142 / 0.0075 (same top token 94.8 / 96.3%).
+  The refusals themselves were not measured here (the card: 0 explicit refusals of 90, 58 for the original).
+- The setup links a pinned side file already checked beside another quant or model (the NextN block Loyal 6GB and both
+  CHiPS files borrow) instead of downloading it again.
+- Prompt path (DeepSeek V4.1 and every config with `STRATA_GLM_DISK_READERS` > 0, which the setup writes for V4.1): a
+  disk reader could start reading into a landing slot whose previous expert was still in flight (after a layer's skip
+  moved the copy cursor past predicted experts that were never routed). When the newer read landed first the prompt
+  waited for ever with the GPU idle (seen on an AMD iGPU, gfx1151, with a 2K prompt: 7 of 7 runs); where it did not hang,
+  the slot could hold two experts' bytes. A reader now also waits for the slot's last expert to land. Workaround for
+  older versions: `STRATA_GLM_DISK_READERS=0`.
+
+## v1.3.270 - 2026-12-17
+
+**LoyalAI's Loyal 6GB runs (beta): a ternary Qwen3.8-27B in TQ1_0 blocks with the Hadamard signs after the transform.**
+- Loyal 6GB (LoyalAI, Apache-2.0; beta, NVIDIA): `./setup-deepseek.sh --model loyal6gb` (its one file, 6.16 GB, pinned to
+  commit `0508997e`; [MANUAL](docs/MANUAL.md#loyal-6gb-beta)). RTX 5090, 4K prompt + 512, median of 3: decode 144.1 tok/s
+  with Qwen3.8-27B's NextN block (66% accepted), 120.9 without; prompts 3,734 tok/s; all in VRAM from an 8 GB GPU (8K).
+  Prompt path against token path KL 0.00023 (99.45% same top token, 3,070 positions).
+- prism files: `sign_mode` `explicit-post` (the signs after the Hadamard, `x' = S . (H x)`; the embedding's inverse
+  `H . (S z)`) on every path - the GPU kernels, the CPU lane and the F32 alpha / beta rows rotated at load; a head that is
+  not rotated (`output.weight` outside `prism.hadamard.weight_names`) reads its input as it is.
+- `tools/tq1_repack.py`: a GGUF's TQ1_0 tensors rewritten as PTQ1_0 (each 256-value block as two 128-value blocks with
+  the same scale; the same floats bit for bit, `tools/test_tq1_repack.py`), so the PTQ1_0 kernels serve them. The setup
+  runs it; `iq_pack.py` and the engine name it when they meet TQ1_0. `gguf_io.py` knows PTQ1_0 and dequantizes both.
+- The setup can borrow a NextN draft block from another repo (`mtp_borrow`): Loyal 6GB's header names one, but the file
+  has none.
+
+## v1.3.269 - 2026-12-17
+
+**A benchmark of the DeepSeek V4.1 Flash 1214 GGUFs, the RAM tier's size, and two --bench / --gpu-tune fixes.**
+- **Benchmark** ([docs/deepseek41](docs/deepseek41/README.md), RTX 5090 Gen4 x4 + 121 GB RAM, RAM tier 60 GB, the
+  1214 drafter): decode prose / code 132G 62.3 / 60.1, 139G 56.2 / 51.1, unsloth UD-IQ1_M 65.2 / 60.1, GSQ-RCO IQ1_M
+  69.1 / 72.2, orcarouter Mix-128G 86.8 / 80.1 tok/s. LiveCodeBench 33: 139G 32/33, UD-IQ1_M 31/33 (1017 132G
+  31/33 with 50-60% more tokens).
+- **The RAM tier** (`STRATA_GLM_RAM_GB`): on that box 60 -> 80 -> 90 GB gave decode +11-12% / +16-19% and an 8.8K prompt
+  488 -> 663 -> 817 tok/s; 100 GB froze the whole PC (the tier is pinned). MANUAL now says how to set it
+  (`--env STRATA_GLM_RAM_GB=<n>`) and to keep about 30 GB of RAM free. The setup's default (RAM - 34 GB) is unchanged.
+- **#79** `--bench`: the "pcie" / "cpu" verdict follows the split of the answer without the drafter (a lane busy 73%
+  of a token with 38 experts over PCIe came out "pcie" while the split gave the lane 61%), and the slot advice is left
+  out when the link already runs at the GPU's full width.
+- **#76** `--gpu-tune` (and `--calibrate`): a config without `"backend"` whose exe is the HIP build counts as HIP; before,
+  `--gpu-tune` picked the CUDA tool for it.
+- HIP, the GLM hc cooperative launch of v1.3.265: checked on a Strix Halo iGPU (gfx1151) - the same output (GLM-5.3-Flash,
+  deterministic), the launch not refused, decode 0.9 ms a token slower (49.0 -> 50.0 ms, ~1.9%); kept for its safety
+  against the grid-barrier freeze.
+
+## v1.3.268 - 2026-12-15
+
+**zephel01's own DeepSeek V4.1 Flash 1214 GGUFs in the setup (BETA).**
+- **`./setup-deepseek.sh --model v41-1214`**: [zephel01/DeepSeek-V4.1-Flash-1214-IQ2_XXS-32G96G-GGUF](https://huggingface.co/zephel01/DeepSeek-V4.1-Flash-1214-IQ2_XXS-32G96G-GGUF)
+  (revision `5f996e57`), pinned and SHA-256 checked. Every byte made from DeepSeek's safetensors: the experts by LDLQ
+  from the original FP4 weights with the 1017 files' types, our own imatrix, the Engram table re-quantized to Q5_K.
+  `132G` (the default, speed: 276 GB = 141 GB + the 135.2 GB table) or `--quant 139G` (quality: layers 35-39 IQ3_XXS,
+  283 GB); the two share shards 7 and 8, so a second quant links them. `--dspark` as for the other 1214 entries.
+- KL (8 held-out sequences, against DeepSeek's MXFP4 experts): 139G 0.182, 132G 0.196 - unsloth UD-IQ1_M 0.197,
+  GSQ-RCO IQ1_M 0.340. Checked on an RTX 5090 + 121 GB RAM with the drafter: Japanese, code, two parallel tool calls,
+  the 8K needle; decode 41-60 tok/s (132G) / 35-58 tok/s (139G).
+
+## v1.3.267 - 2026-12-15
+
+**More DeepSeek V4.1 Flash 1214 GGUFs in the setup (BETA), and a fix for #76.**
+- **`./setup-deepseek.sh --model v41-1214-ud`**: unsloth's [UD-IQ1_M](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF)
+  (250 GB: 140 GB + the 110.6 GB Engram table, read from the SSD), pinned and SHA-256 checked; `--quant UD-IQ1_S`
+  (233 GB) / `UD-IQ2_XXS` (300 GB). The IQ1 quants share their Engram shard: a second one links it. `--dspark` as for
+  `v41-1214-gsq`. Checked on an RTX 5090 + 121 GB RAM, drafter on: Japanese, code, two parallel tool calls, the 8K
+  needle; 51.6 tok/s decode (drafts accepted 77%), a 9K prompt at 1,092 tok/s.
+- **`./setup-deepseek.sh --model v41-1214-abl`**: orcarouter's [abliterated Mix-128G](https://huggingface.co/orcarouter/DeepSeek-V4.1-Flash-1214-abliterated-GGUF)
+  (225 GB: 114 GB + its Engram table). Refusals removed - read the card's disclaimer. The repo is gated: accept its
+  terms on Hugging Face first. Checked the same way: 48-70 tok/s decode;
+  its card measures KL 0.437 against the unquantized model (1.6-bit experts) - one long Japanese answer had a garbled
+  word. A model to try, not to rely on.
+- **KL on 1214** (8 held-out sequences, against DeepSeek's MXFP4 experts): unsloth UD-IQ1_M 0.197, GSQ-RCO IQ1_M
+  0.340; zephel01's own 132G / 139G (made from DeepSeek's weights, uploading) 0.196 / 0.182. Details in
+  [docs/deepseek41](docs/deepseek41/README.md).
+- **#76** (the setup's tuning hung on an AMD GPU): `abyss.py`'s tuning now also skips a config without `"backend"`
+  whose engine is the HIP build (the tuning measures the CUDA engine's CPU lane), and `tools/calibrate_glm.py` gives
+  each answer a time limit (600 s, `STRATA_CALIBRATE_ANSWER_S`): past it the request is stopped and the tuning ends
+  with the engine's own choices instead of waiting for hours.
+
+## v1.3.266 - 2026-12-15
+
+**DeepSeek V4.1 Flash 1214 (BETA).** DeepSeek's 1214 checkpoint (2026-12-14) has 1017's `config.json`, so it runs on
+the 1017 path unchanged; this release sets it up.
+- **`./setup-deepseek.sh --model v41-1214-gsq`**: AtomicChat's [GSQ-RCO](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)
+  IQ1_M (231 GB: 121 GB + the 110.6 GB Engram table, read from the SSD), pinned and SHA-256 checked; `--quant IQ2_XXS`
+  / `IQ2_XS` / `Q2_K-Fast`. The Engram shard is the same file in every quant: a second quant hard-links it from the
+  first instead of downloading 110 GB again.
+- **`--dspark`**: Lucebox's 1214 DSpark drafter (4.9 GB, made from 1214's own `mtp.*`), the layout the engine reads for
+  V4.1. (unsloth's / AtomicChat's / ggml-org's dspark GGUFs are llama.cpp's dflash layout: not read.)
+- Checked on an RTX 5090 + 121 GB RAM (RAM tier 87 GB, drafter on): clean Japanese, correct code, two parallel tool
+  calls in one turn and the answer from their results, the 8K needle; decode 52-60 tok/s on short answers (drafts
+  accepted 73-83%), a 9K prompt at 1,574 tok/s. Quality (KL, the hard tasks) is not measured yet - reports welcome.
+- [docs/deepseek41](docs/deepseek41/README.md): which 1214 GGUFs the engine reads, checked from their headers -
+  unsloth's UD-IQ1_S to Q8_0, AtomicChat's AD / Atomic / GSQ-RCO / Uncensored sets and ggml-org's Q2_K(_S) do; unsloth's
+  BF16 / UD-Q8_K_XL (BF16 / MXFP8 Engram tables) and Lucebox's ROCMFP experts do not yet. unsloth's UD-IQ1_S / UD-IQ1_M
+  come to the setup next; zephel01's own 1214 GGUFs (every byte from DeepSeek's weights) are being made.
+
 ## v1.3.265 - 2026-12-14
 
 Fixes, most of them found in Project Maya's and Strata's latest changes (both MIT) and written for Abyss.

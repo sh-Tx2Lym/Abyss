@@ -154,6 +154,14 @@ from an 8 GB GPU (8 GB: 8K, 9.5 GB: 32K, 12 GB: 64K, 16 GB: 128K; [Ternary Bonsa
 ./setup-deepseek.sh --model bonsai27b --quant Q2_0 --download-model # the Q2_0 file (7.67 GB, the same weights, no MTP block)
 ```
 
+Loyal 6GB (LoyalAI's ternary Qwen3.8-27B, beta): its one file (6.16 GB), rewritten once as PTQ1_0, all in VRAM from an 8 GB
+GPU (the same table as Ternary Bonsai), drafting with Qwen3.8-27B's NextN block ([Loyal 6GB](#loyal-6gb-beta)):
+
+```sh
+./setup-deepseek.sh --model loyal6gb --download-model               # loyal-6gb.gguf (6.16 GB) + MTP/mtp-Qwen3.8-27B-Q4_0.gguf (1.37 GB)
+./setup-deepseek.sh --model loyal6gb-chips --download-model         # Kujirachan's CHiPS-Abliterated (refusals reduced, 6.16 GB; --quant Q8_0-edits 6.37 GB)
+```
+
 MemTensor's MemT models with their native memory (beta, NVIDIA, one GPU; [MemT-1.0-Nano](#memt-10-nano-native-memory-beta),
 [MemT-1.0-Flash](#memt-10-flash-native-memory-beta)):
 
@@ -484,6 +492,7 @@ so it can be run again at any time:
 | `--download-model`, `--yes` | download without asking; the defaults for every question |
 | `--rewrite-config` | write `abyss-<name>.json` again (otherwise an existing one is kept; a DSpark drafter it named stays on, and so do its server settings: port, host, API key, MCP servers) |
 | `--dspark`, `--no-dspark` | download DeepSeek's DSpark drafter (6.9 GB, to `../Abyss-data/models/bleysg/DeepSeek-V4-Flash-DSpark-drafter-GGUF`) and turn it on in the config; turn it off (the file stays). One GPU only. `--model inkling2mini`: its drafter (unsloth's `dspark-Inkling-2-Mini-Q8_0_Old.gguf` or the newer-layout `dspark-Inkling-2-Mini-Q8_0.gguf`; see `STRATA_INK_DSPARK`) is not downloaded - when it is on disk the engine loads it if the experts fit beside it (`STRATA_INK_DSPARK`), `--no-dspark` writes `STRATA_INK_DSPARK=0` |
+| `--uncensor`, `--no-uncensor` | DeepSeek V4.1 1017 / 1214: write the shipped run-time refusal-direction edit (`data/abl/dsv41-1017.abl` or `dsv41-1214.abl`, by the model's base; 82 KB) into the config as `"uncensor"`, or take it out. Requests switch it (`"uncensor": false` runs without it). Other models: make one with `--abl-build` ([UNCENSOR](UNCENSOR.md)) |
 | `--tools-only` | only create / update Abyss-tools |
 | `--prebuilt` | download the prebuilt engine instead of compiling it (taken by itself when `nvcc` or the C++ compiler is missing; see below) |
 
@@ -1619,6 +1628,74 @@ scale per 128) stored in a blockwise Hadamard basis. Two files hold the same wei
 - **Not yet:** images (no projector file in the repo), AMD (it compiles; untested), a layer split over several GPUs, the
   DFlash 2 drafter (Qwen3.8-27B's: not tried with this model). The Q2_0 file drafts nothing (n-gram drafts only).
 
+## Loyal 6GB (beta)
+
+The engine runs LoyalAI's [Loyal 6GB](https://huggingface.co/LoyalAI/loyal-6gb) (Apache-2.0, "the first checkpoint"):
+Qwen3.8-27B fine-tuned with ternary weights in a blockwise Hadamard basis, as [Ternary Bonsai](#ternary-bonsai-25-27b-beta),
+in one file, `loyal-6gb.gguf` (6.16 GB). `./setup-deepseek.sh --model loyal6gb` installs it (pinned to commit `0508997e`),
+writes a PTQ1_0 copy beside it, makes the pack from that copy and sets up the draft block. Text only.
+
+- **How it differs from Ternary Bonsai.** The ternary weights are ggml's TQ1_0 (256 values in 54 bytes), not PTQ1_0.
+  Both hold the same thing - five trits a byte, an FP16 scale - in another order, so `tools/tq1_repack.py` rewrites each
+  TQ1_0 block as two PTQ1_0 blocks with the same scale (lossless: the same floats, bit for bit,
+  `tools/test_tq1_repack.py`; 6.16 -> 6.35 GB, about 1.5 minutes) and every PTQ1_0 path of the engine reads them. The
+  sign mode is `explicit-post`: the signs come after the Hadamard (`x' = S . (H x)`, the model's llama.cpp patch), and
+  the engine applies them there on the token path, the prompt path, the verify window and the CPU lane; the F32
+  `ssm_alpha` / `ssm_beta` rows (F16 in the file, widened at load) get the same transform once at load. The head
+  (Q3_K) and the embedding (Q2_K) are not rotated. The file's header names a NextN layer, but it holds none: the engine
+  drafts with Qwen3.8-27B's NextN block (unsloth's `MTP/mtp-Qwen3.8-27B-Q4_0.gguf`, 1.37 GB on disk, 254 MB of it in VRAM).
+- **Quality.** No llama.cpp with the model's patch was run here. The prompt path against the token path: KL 0.00023, the
+  same top token 99.45% over 3,070 positions of English, Japanese and code (Ternary Bonsai: 0.00015, 99.4%); the CPU lane
+  (FFN rows in RAM, capped at 7 GB) against the GPU: KL 0.00023, 99.3%. The same file read with the signs before the
+  transform (the `explicit` order) gives nll 14.2 instead of 2.30 - the order matters and this one is right. Greedy
+  answers in English, Japanese and code, a tool call and with reasoning on are correct, and the same with and without
+  the drafter.
+- **Speed** (RTX 5090, iGPU off, 4K prompt + 512 tokens, median of 3, a 128K context):
+
+  | file | decode, NextN drafter | decode, no drafter | prompt tok/s | peak VRAM |
+  |---|---|---|---|---|
+  | Loyal 6GB (PTQ1_0 copy) | **144.1** (66% accepted) | 120.9 | 3,734 / 3,842 | 20.0 / 19.0 GB |
+  | Ternary Bonsai PTQ1_0 (its own MTP block) | 185.3 (82%) | 125.5 | 3,162 | 11.8 GB |
+  | Loyal 6GB capped at 8 / 9.5 / 12 / 16 GB (8K / 32K / 64K / 128K, one run) | 149.9 / 149.4 / 149.8 / 149.5 | | 2,880-2,896 | 7.7-9.7 GB |
+
+  The borrowed block is Qwen3.8-27B's, not trained on this model's states, so fewer drafts are accepted than with
+  Ternary Bonsai's own. The uncapped peak holds the whole 8 GB KV cache of the 128K context and the prompt path's
+  buffer, both sized from the free VRAM.
+- **Memory.** The same GPU sizes as Ternary Bonsai (with the draft block; only one layer's last 1,024-2,048 FFN rows on
+  the CPU at each): 8 GB at 8K, 9.5 GB at 32K, 12 GB at 64K, 16 GB at 128K. Below that the CPU lane computes more FFN rows,
+  slowly, as for Ternary Bonsai.
+- **Sampling.** The card's: temperature 1.0, top-p 0.95, top-k 20. It suggests a presence penalty of 1.5 for
+  conversations with tool calls; the setup leaves it out (it can change names and code the model must repeat) - send
+  `presence_penalty` with the request, or add it to the config's `sampling`.
+- **Not yet:** a check against llama.cpp with the model's patch, AMD (it compiles; untested), images (no projector in the
+  repo), a layer split over several GPUs.
+
+### Loyal 6GB CHiPS-Abliterated (beta)
+
+Kujirachan's [Loyal-6GB-CHiPS-Abliterated-GGUF](https://huggingface.co/Kujirachan/Loyal-6GB-CHiPS-Abliterated-GGUF)
+(Apache-2.0, a preview; not LoyalAI's): Loyal 6GB with six tensors rewritten by CHiPS to reduce refusals (the outputs of
+attention / linear-attention blocks 19, 30, 35, 36, 38 and `blk.35.ffn_down`); the rest of the file and its header are
+LoyalAI's byte for byte. `./setup-deepseek.sh --model loyal6gb-chips` installs it (pinned to commit `69fc5ea8`) exactly as
+Loyal 6GB: the PTQ1_0 copy, the pack, Qwen3.8-27B's NextN block (linked when Loyal 6GB or the other file has it already).
+
+- **Two files.** `TQ1_0` (default, 6.16 GB): every weight still ternary, the edit rounded onto the trits. `Q8_0-edits`
+  (`--quant Q8_0-edits`, 6.37 GB): the six tensors as Q8_0 in the same rotated basis, the edit kept almost exactly. The
+  engine reads both as they are (the Hadamard sites rotate the input whatever the weight's type).
+- **Measured** (RTX 5090, iGPU off; the KL over the same 3,071 positions of English, Japanese and code; speed with a 4K
+  prompt + 512 tokens, median of 3, an 8K context, beside the original in the same run):
+
+  | file | prompt path vs token path | vs the original (token path) | nll | decode, NextN drafter / none | prompt tok/s | peak VRAM |
+  |---|---|---|---|---|---|---|
+  | Loyal 6GB (original) | KL 0.00025, 99.19% | - | 2.196 | 176.2 | 2,534 | 12.0 GB |
+  | CHiPS `TQ1_0` | KL 0.00026, 99.22% | KL 0.0142, same top token 94.8% | 2.207 | 183.7 / 135.5 | 2,970 | 12.0 GB |
+  | CHiPS `Q8_0-edits` | KL 0.00025, 99.22% | KL 0.0075, 96.3% | 2.200 | 180.8 | 2,683 | 12.2 GB |
+
+  Capped at 8 GB (8K) the `TQ1_0` file decodes at 173.2 tok/s (7.7 GB). Greedy answers in English, Japanese, code and a
+  tool call are correct with both files. The refusals themselves were not measured here: the card reports 0 explicit
+  refusals of 90 harmful requests (58 for the original) and 16 replies that still steer away.
+- **Use it with care.** It follows requests the original refuses; it is for research and for users who understand that
+  (the card's intended use). Not yet: AMD, a check against llama.cpp with LoyalAI's patch.
+
 ## Qwen3.5-9B QSA
 
 Qwen3.5-9B with a QSA indexer trained at home (the same indexer form as higa2515's Qwen3.8-27B-QSA, see
@@ -2421,7 +2498,7 @@ Environment variables for the engine, in the config's `"env"` block (all of Maya
 | Setting | Default | |
 | --- | --- | --- |
 | `STRATA_GLM_WARM` | on | `0`: no warm-up at start (the tiers fill as experts are used; the first answers are slower) |
-| `STRATA_GLM_RAM_GB` | from free RAM | a fixed size of the pinned RAM tier in GB. A larger tier cuts SSD waits but gives the CPU lane those experts: on a DDR4 desktop with V4.1, 80 -> 88 GB cut SSD waits 11.1 -> 8.7 ms a token, the lane rose 9.4 -> 10.6 ms, decode +3% (docs/BENCH) |
+| `STRATA_GLM_RAM_GB` | from free RAM | a fixed size of the pinned RAM tier in GB. A larger tier cuts SSD waits but gives the CPU lane those experts: on a DDR4 desktop with V4.1, 80 -> 88 GB cut SSD waits 11.1 -> 8.7 ms a token, the lane rose 9.4 -> 10.6 ms, decode +3% (docs/BENCH). V4.1 1214 132G on an RTX 5090 (Gen4 x4) + 121 GB: 60 -> 80 -> 90 GB decode +11-12% / +16-19%, an 8.8K prompt 488 -> 663 -> 817 tok/s (docs/deepseek41). Keep about 30 GB of RAM free: the tier is pinned, so past that the whole PC freezes instead of an OOM kill (100 GB on that 121 GB box). The setup writes RAM - 34 GB for V4.1; `--env STRATA_GLM_RAM_GB=<n>` or the config's "env" sets your own |
 | `STRATA_GLM_PIN_CAP_GB` | off | a test hook: the RAM tier and the pinned buffers beside it fail to allocate once their total would pass this many GB, as a GPU driver whose pinnable limit runs out before the RAM does (AMD on Windows, #49). The start then shows what it does in that case: the small buffers are pinned before the tier, the tier shrinks to what is left, and when a 512 MB spare no longer fits after it the tier gives slots back (`gave back ... GB of RAM-tier slots` in the log) instead of stopping |
 | `STRATA_GLM_EXPERT_HELPER` / `_GIB` | off / 13 GiB | DeepSeek V4.1, CUDA: a separate visible GPU index (e.g. `1`) and its resident Decode-expert pool budget. `0` disables it. Prefill stays on the primary; absent hardware, a pool that cannot fit, or a helper error retains CPU execution. Requires an unsplit native pack and CPU lane, with layer graphs off; DSpark verify windows use it too (v1.3.94). [Configuration and limits](EXPERT_HELPER.md) |
 | `STRATA_GLM_RAM_HEADROOM_GB` | 6 (16 with unified memory) | RAM left free for the system when the RAM tier is sized; the AMD setup writes 16 into its configs |

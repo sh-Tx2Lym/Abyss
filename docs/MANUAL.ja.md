@@ -153,6 +153,14 @@ GPU からすべて VRAM に載せる（8 GB: 8K、9.5 GB: 32K、12 GB: 64K、16
 ./setup-deepseek.sh --model bonsai27b --quant Q2_0 --download-model # Q2_0 のファイル（7.67 GB、同じ重み、MTP ブロックなし）
 ```
 
+Loyal 6GB（LoyalAI の 3 値の Qwen3.8-27B、ベータ）: 1 つのファイル（6.16 GB）を一度 PTQ1_0 に書き直し、8 GB の GPU からすべて
+VRAM に載せる（Ternary Bonsai と同じ表）。下書きは Qwen3.8-27B の NextN ブロックでする（[Loyal 6GB](#loyal-6gbベータ)）:
+
+```sh
+./setup-deepseek.sh --model loyal6gb --download-model               # loyal-6gb.gguf（6.16 GB）+ MTP/mtp-Qwen3.8-27B-Q4_0.gguf（1.37 GB）
+./setup-deepseek.sh --model loyal6gb-chips --download-model         # Kujirachan の CHiPS-Abliterated（拒否を減らした版、6.16 GB。--quant Q8_0-edits で 6.37 GB）
+```
+
 MemTensor の MemT（モデル自身のメモリつき。ベータ、NVIDIA、GPU 1 枚。[MemT-1.0-Nano](#memt-10-nanoネイティブのメモリベータ)、
 [MemT-1.0-Flash](#memt-10-flashネイティブのメモリベータ)）:
 
@@ -479,6 +487,7 @@ zephel01 のファイルを知らせるだけ。`--quant` を付ければいつ�
 | `--download-model`, `--yes` | 確認せずにダウンロード、すべての質問に既定値で答える |
 | `--rewrite-config` | `abyss-<名前>.json` を書き直す（なければ既存のものを残す。書いてあった DSpark ドラフトモデルはそのまま使い、ポート、ホスト、API キー、MCP サーバーなどサーバーの設定も残す） |
 | `--dspark`, `--no-dspark` | DeepSeek の DSpark ドラフトモデル（6.9 GB、`../Abyss-data/models/bleysg/DeepSeek-V4-Flash-DSpark-drafter-GGUF` へ）をダウンロードして設定でオンにする / 設定でオフにする（ファイルは残す）。GPU 1 枚のときだけ。`--model inkling2mini` では drafter（unsloth の `dspark-Inkling-2-Mini-Q8_0_Old.gguf`、または新しい形の `dspark-Inkling-2-Mini-Q8_0.gguf`。`STRATA_INK_DSPARK` を参照）はダウンロードしない。ファイルがあれば、expert が横に収まるときエンジンが読み込む（`STRATA_INK_DSPARK`）。`--no-dspark` は `STRATA_INK_DSPARK=0` を書く |
+| `--uncensor`、`--no-uncensor` | DeepSeek V4.1 の 1017 / 1214：同梱の実行時の拒否方向の編集ファイル（元の重みに合わせて `data/abl/dsv41-1017.abl` か `dsv41-1214.abl`、82 KB）を設定の `"uncensor"` に書き込む／外す。リクエストごとに入り切りできる（`"uncensor": false` で外す）。ほかのモデルは `--abl-build` で作る（[UNCENSOR](UNCENSOR.ja.md)） |
 | `--tools-only` | Abyss-tools だけを作る / 更新する |
 | `--prebuilt` | エンジンをコンパイルせず、ビルド済みのものをダウンロードする（`nvcc` か C++ コンパイラが無いときは自動でこちらになる。下を参照） |
 
@@ -1520,6 +1529,75 @@ FP16 のスケール 1 つ）にして、ブロックごとの Hadamard の基�
 - **まだないもの:** 画像（リポジトリに変換器のファイルがない）、AMD（コンパイルは通る。未検証）、複数 GPU への層の分割、DFlash 2
   下書き役（Qwen3.8-27B 用のもの。このモデルでは試していない）。Q2_0 のファイルは下書きしません（n-gram の下書きだけ）。
 
+## Loyal 6GB（ベータ）
+
+エンジンは LoyalAI の [Loyal 6GB](https://huggingface.co/LoyalAI/loyal-6gb)（Apache-2.0、「最初のチェックポイント」）も
+動かします。Qwen3.8-27B を 3 値の重みで学習し直し、[Ternary Bonsai](#ternary-bonsai-25-27bベータ) と同じくブロックごとの
+Hadamard の基底で持つモデルで、ファイルは `loyal-6gb.gguf`（6.16 GB）の 1 つです。`./setup-deepseek.sh --model loyal6gb` が
+それを入れ（コミット `0508997e` に固定）、横に PTQ1_0 の写しを作り、その写しから pack を作り、下書き用のブロックも用意します。
+文字だけです。
+
+- **Ternary Bonsai との違い。** 3 値の重みは PTQ1_0 ではなく ggml の TQ1_0（256 個を 54 バイト）です。中身は同じ（1 バイトに
+  3 値 5 個、FP16 のスケール）で並び方だけが違うので、`tools/tq1_repack.py` が TQ1_0 のブロック 1 つを、同じスケールの PTQ1_0
+  のブロック 2 つに書き直します（値は 1 ビットも変わらない。`tools/test_tq1_repack.py`。6.16 → 6.35 GB、約 1.5 分）。これで
+  エンジンの PTQ1_0 の経路がすべてそのまま読めます。符号の付け方は `explicit-post` です: 符号は Hadamard のあとに掛けます
+  （`x' = S . (H x)`。モデルの llama.cpp パッチと同じ）。エンジンはトークン経路、プロンプト経路、検証窓、CPU レーンのすべてで
+  そこに掛けます。F32 の `ssm_alpha` / `ssm_beta` の行（ファイルでは F16、読み込み時に F32 に広げる）も、読み込み時に一度
+  同じ変換をします。head（Q3_K）と埋め込み（Q2_K）は回していません。ファイルの見出しには NextN の層があると書いてありますが、
+  中身はありません。そこでエンジンは Qwen3.8-27B の NextN ブロック（unsloth の `MTP/mtp-Qwen3.8-27B-Q4_0.gguf`。ディスクで
+  1.37 GB、VRAM に載るのは 254 MB）で下書きします。
+- **品質。** このモデルのパッチを当てた llama.cpp とは比べていません。プロンプト経路とトークン経路: 英語・日本語・コードの
+  3,070 位置で KL 0.00023、同じ最上位トークン 99.45%（Ternary Bonsai は 0.00015、99.4%）。CPU レーン（FFN の行を RAM に置く。
+  上限 7 GB）と GPU: KL 0.00023、99.3%。同じファイルを符号を変換の前に掛ける順（`explicit`）で読むと nll は 2.30 でなく 14.2 に
+  なります。順番が効いていて、今の順が正しいということです。英語・日本語・コード・ツール呼び出し・推論ありの貪欲の回答は
+  正しく、下書きのありなしで同じです。
+- **速さ**（RTX 5090、iGPU なし、4K のプロンプト + 512 トークン、3 回の中央値、文脈 128K）:
+
+  | ファイル | 生成、NextN の下書きあり | 生成、下書きなし | プロンプト tok/s | VRAM 最大 |
+  |---|---|---|---|---|
+  | Loyal 6GB（PTQ1_0 の写し） | **144.1**（採用 66%） | 120.9 | 3,734 / 3,842 | 20.0 / 19.0 GB |
+  | Ternary Bonsai PTQ1_0（自分の MTP ブロック） | 185.3（82%） | 125.5 | 3,162 | 11.8 GB |
+  | Loyal 6GB、上限 8 / 9.5 / 12 / 16 GB（8K / 32K / 64K / 128K、1 回ずつ） | 149.9 / 149.4 / 149.8 / 149.5 | | 2,880〜2,896 | 7.7〜9.7 GB |
+
+  借りたブロックは Qwen3.8-27B 用で、このモデルの状態では学習していないので、採用は Ternary Bonsai の自前のブロックより
+  少なめです。上限なしの VRAM 最大には、128K の文脈の KV キャッシュ 8 GB 全部と、プロンプト経路のバッファが入っています
+  （どちらも空きの VRAM から大きさを決める）。
+- **メモリ。** 要る GPU の大きさは Ternary Bonsai と同じです（下書きのブロックつき。どれも CPU にあるのは 1 層の最後の
+  1,024〜2,048 行だけ）: 8K で 8 GB、32K で 9.5 GB、64K で 12 GB、128K で 16 GB。それより小さいと、Ternary Bonsai と同じく
+  CPU レーンが多くの FFN の行を計算するので遅くなります。
+- **サンプリング。** カードの値です: temperature 1.0、top-p 0.95、top-k 20。カードはツール呼び出しのある会話に presence
+  penalty 1.5 を勧めていますが、セットアップは入れません（モデルがそのまま繰り返すべき名前やコードが変わることがある）。
+  使うときはリクエストで `presence_penalty` を送るか、設定ファイルの `sampling` に足してください。
+- **まだないもの:** このモデルのパッチを当てた llama.cpp との比較、AMD（コンパイルは通る。未検証）、画像（リポジトリに変換器が
+  ない）、複数 GPU への層の分割。
+
+### Loyal 6GB CHiPS-Abliterated（ベータ）
+
+Kujirachan の [Loyal-6GB-CHiPS-Abliterated-GGUF](https://huggingface.co/Kujirachan/Loyal-6GB-CHiPS-Abliterated-GGUF)
+（Apache-2.0、プレビュー。LoyalAI 公式ではありません）。Loyal 6GB の 6 つのテンソルを CHiPS で書き換えて、拒否を減らした
+モデルです（attention / linear attention の 19・30・35・36・38 層の出力と `blk.35.ffn_down`）。ほかのテンソルとヘッダーは
+LoyalAI のものとバイト単位で同じです。`./setup-deepseek.sh --model loyal6gb-chips` で入ります（コミット `69fc5ea8` に固定）。
+手順は Loyal 6GB と同じで、PTQ1_0 の写し、pack、Qwen3.8-27B の NextN ブロックを用意します（Loyal 6GB やもう一方のファイルで
+すでに確かめたものがあればリンクし、ダウンロードし直しません）。
+
+- **2 つのファイル。** `TQ1_0`（既定、6.16 GB）: すべての重みが 3 値のまま。書き換えは 3 値に丸めて入っています。
+  `Q8_0-edits`（`--quant Q8_0-edits`、6.37 GB）: 書き換えた 6 つを同じ回転の基底の Q8_0 で持ち、書き換えがほぼそのまま残ります。
+  エンジンはどちらもそのまま読みます（Hadamard の回転は入力にかけるので、重みの型を問いません）。
+- **測定**（RTX 5090、iGPU なし。KL は英語・日本語・コードの同じ 3,071 位置。速さは 4K のプロンプト + 512 トークン、3 回の中央値、
+  文脈 8K。元のモデルと同じ回で並べて測定）:
+
+  | ファイル | プロンプト経路とトークン経路 | 元のモデルとの差（トークン経路） | nll | 生成、NextN で下書き / なし | プロンプト tok/s | VRAM 最大 |
+  |---|---|---|---|---|---|---|
+  | Loyal 6GB（元） | KL 0.00025、99.19% | - | 2.196 | 176.2 | 2,534 | 12.0 GB |
+  | CHiPS `TQ1_0` | KL 0.00026、99.22% | KL 0.0142、同じ最上位 94.8% | 2.207 | 183.7 / 135.5 | 2,970 | 12.0 GB |
+  | CHiPS `Q8_0-edits` | KL 0.00025、99.22% | KL 0.0075、96.3% | 2.200 | 180.8 | 2,683 | 12.2 GB |
+
+  上限 8 GB（8K）では `TQ1_0` で 173.2 tok/s（7.7 GB）。英語・日本語・コード・ツール呼び出しの貪欲の回答は、どちらのファイルも
+  正しく返りました。拒否の減り方そのものはここでは測っていません。カードによると、有害なリクエスト 90 件で明示的な拒否は
+  0 件（元は 58 件）、まだはぐらかす返答が 16 件です。
+- **使うときの注意。** 元のモデルが断るリクエストにも答えます。カードのとおり、研究用、またはそれを理解したうえで使う人向けです。
+  まだないもの: AMD、LoyalAI のパッチを当てた llama.cpp との比較。
+
 ## Qwen3.5-9B QSA
 
 自宅で学習した QSA indexer を足した Qwen3.5-9B です（indexer の形は higa2515 の Qwen3.8-27B-QSA と同じ。
@@ -2292,7 +2370,7 @@ v1.3.249: 拒否の方向が深さで回るモデル（Qwen4-35B-A3B など）�
 | 設定 | 既定値 | |
 | --- | --- | --- |
 | `STRATA_GLM_WARM` | オン | `0`: 起動時に読み込まない（使われたエキスパートから載っていく。最初の応答が遅い） |
-| `STRATA_GLM_RAM_GB` | 空き RAM から | pinned の RAM 層の大きさを GB で固定。大きくすると SSD の待ちは減るが、そのエキスパートは CPU のレーンが計算する。DDR4 のデスクトップの V4.1 で 80 → 88 GB にすると SSD の待ち 11.1 → 8.7 ms、レーン 9.4 → 10.6 ms、生成 +3%（docs/BENCH） |
+| `STRATA_GLM_RAM_GB` | 空き RAM から | pinned の RAM 層の大きさを GB で固定。大きくすると SSD の待ちは減るが、そのエキスパートは CPU のレーンが計算する。DDR4 のデスクトップの V4.1 で 80 → 88 GB にすると SSD の待ち 11.1 → 8.7 ms、レーン 9.4 → 10.6 ms、生成 +3%（docs/BENCH）。RTX 5090（Gen4 x4）＋ 121 GB の V4.1 1214 132G では 60 → 80 → 90 GB で生成 +11〜12% / +16〜19%、8.8K のプロンプト 488 → 663 → 817 tok/s（docs/deepseek41）。RAM は 30 GB ほど空けておく: RAM 層は pinned なので、超えると OOM で止まらずに PC 全体が固まる（121 GB の PC で 100 GB）。セットアップは V4.1 で RAM − 34 GB を書く。自分で決めるときは `--env STRATA_GLM_RAM_GB=<n>` か設定の "env" |
 | `STRATA_GLM_PIN_CAP_GB` | なし | テスト用。RAM 層とその前後の pinned のバッファの合計がこの GB を超えると確保に失敗させ、RAM より先に pin できる量が尽きる GPU ドライバー（Windows の AMD、#49）をまねる。そのときの起動の動きを確かめられる: 小さいバッファは RAM 層より先に pin し、RAM 層は残りに合わせて縮み、層の後に 512 MB の予備が入らないときは止まらずに層のスロットを返す（ログに `gave back ... GB of RAM-tier slots`） |
 | `STRATA_GLM_EXPERT_HELPER` / `_GIB` | オフ / 13 GiB | DeepSeek V4.1、CUDA のみ: 2 枚目の GPU の番号（例 `1`）と、そこに常駐させるデコード用エキスパートの置き場の大きさ。`0` でオフ。プロンプトは 1 枚目のまま。GPU が無い、置き場が入らない、ヘルパーでエラーが出たときは CPU で計算します。分割しない native pack と CPU レーンが必要で、レイヤーグラフはオフのとき。DSpark の検証窓でも使います（v1.3.94）。[設定と制限（英語）](EXPERT_HELPER.md) |
 | `STRATA_GLM_RAM_HEADROOM_GB` | 6（ユニファイドメモリでは 16） | RAM 層を決めるとき、システムのために空けておく RAM。AMD のセットアップは config に 16 を書く |

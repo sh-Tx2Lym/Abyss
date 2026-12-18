@@ -1011,6 +1011,88 @@ class BonsaiAllInVram(unittest.TestCase):
         self.assertFalse("Ternary-Bonsai-2.5-27B-Q2_0.gguf".startswith(m["prefix_tmpl"].format(q="PTQ1_0")))
 
 
+class LoyalAllInVram(unittest.TestCase):
+    """--model loyal6gb (LoyalAI's Loyal 6GB): the file pinned by commit, size and SHA-256; its VRAM table; the TQ1_0 file
+    rewritten as PTQ1_0 beside it before the pack; Qwen3.8-27B's NextN block borrowed (the file has none)."""
+    KEY = "loyal6gb"
+
+    def test_the_file(self):
+        m = A.MODELS[self.KEY]
+        self.assertEqual(m["repo"], "LoyalAI/loyal-6gb")
+        self.assertEqual(A.REVISIONS[m["repo"]], "0508997ee518ecf7372cddf59200c83a694ab27f")
+        self.assertEqual(m["files_by_quant"]["TQ1_0"], (("loyal-6gb.gguf", 6163839520,
+                                                          "fd6c4ab8bad7bd626b70c14fe139818b2501c54ced96130672afc01aed8ec079"),))
+        self.assertIn("/0508997ee518ecf7372cddf59200c83a694ab27f/", A.hf_file(m["repo"], "loyal-6gb.gguf"))
+        self.assertTrue(m["tq1_repack"] and m["text_only"])
+        self.assertTrue("loyal-6gb.gguf".startswith(m["prefix_tmpl"].format(q="TQ1_0")))
+
+    def test_the_repacked_name(self):
+        self.assertEqual(A.tq1_repack_name(Path("/m/loyal-6gb.gguf")), Path("/m/loyal-6gb-PTQ1_0.gguf"))
+
+    def test_the_borrowed_draft_block(self):
+        repo, path, size, sha = A.MODELS[self.KEY]["mtp_borrow"]
+        self.assertEqual((repo, path, size), ("unsloth/Qwen3.8-27B-GGUF", "MTP/mtp-Qwen3.8-27B-Q4_0.gguf", 1369590656))
+        self.assertEqual(len(sha), 64)
+
+    def test_the_context_a_gpu_holds(self):
+        f = A.dense_context
+        self.assertEqual(f(self.KEY, 7.6, 65536), 8192)
+        self.assertEqual(f(self.KEY, 15.6, 131072), 131072)
+        self.assertIsNone(f(self.KEY, 5.9, 8192))
+
+    def test_the_repack_step_runs_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "loyal-6gb.gguf"
+            src.write_bytes(b"x")
+            ran = []
+            with mock.patch.object(A.S, "run", side_effect=lambda cmd, **k: (ran.append(cmd), A.tq1_repack_name(src).write_bytes(b"y"))), \
+                    mock.patch.object(A.S, "say"), mock.patch.object(A.S, "ok"):
+                self.assertEqual(A.tq1_repack_step(src), A.tq1_repack_name(src))
+                self.assertEqual(A.tq1_repack_step(src), A.tq1_repack_name(src))
+            self.assertEqual(len(ran), 1)
+            self.assertIn("tq1_repack.py", str(ran[0][1]))
+
+
+class LoyalChips(unittest.TestCase):
+    """--model loyal6gb-chips (Kujirachan's Loyal 6GB CHiPS-Abliterated): both files pinned by commit, size and SHA-256,
+    set up as loyal6gb (rewritten as PTQ1_0, Qwen3.8-27B's NextN block borrowed, its VRAM table)."""
+    KEY = "loyal6gb-chips"
+
+    def test_the_files(self):
+        m = A.MODELS[self.KEY]
+        self.assertEqual(A.REVISIONS[m["repo"]], "69fc5ea82026bcd211b42d9d2c97cc979a1b9c2c")
+        self.assertEqual(m["quants"], ("TQ1_0", "Q8_0-edits"))
+        self.assertEqual([f[:2] for q in m["quants"] for f in m["files_by_quant"][q]],
+                         [("loyal-6gb-CHiPS-Abliterated.gguf", 6163839520),
+                          ("loyal-6gb-CHiPS-Abliterated-Q8_0-edits.gguf", 6373677600)])
+        for q in m["quants"]:
+            self.assertTrue(m["files_by_quant"][q][0][0].startswith(m["prefix_tmpl"].format(q=q)))
+        self.assertIn("/69fc5ea82026bcd211b42d9d2c97cc979a1b9c2c/", A.hf_file(m["repo"], "loyal-6gb-CHiPS-Abliterated.gguf"))
+
+    def test_set_up_as_loyal6gb(self):
+        m, base = A.MODELS[self.KEY], A.MODELS["loyal6gb"]
+        for k in ("tq1_repack", "mtp_borrow", "text_only", "vram_ctx", "ffn_gb", "sampling", "gpu_min", "ram_min"):
+            self.assertEqual(m[k], base[k], k)
+        self.assertEqual(A.dense_context(self.KEY, 7.6, 65536), 8192)
+
+    def test_the_borrowed_block_is_linked_from_another_model(self):
+        repo, path, _, _ = A.MODELS[self.KEY]["mtp_borrow"]
+        with tempfile.TemporaryDirectory() as d:
+            models = Path(d) / "models"
+            old = models / "LoyalAI" / "loyal-6gb" / "TQ1_0" / path
+            old.parent.mkdir(parents=True)
+            old.write_bytes(b"abc")
+            sha = hashlib.sha256(b"abc").hexdigest()
+            st = old.stat()
+            old.with_name(old.name + ".sha256").write_text(f"{sha} {st.st_size} {int(st.st_mtime)}")
+            mdir = models / "Kujirachan" / "Loyal-6GB-CHiPS-Abliterated-GGUF" / "Q8_0-edits"
+            a = mock.Mock(download_model=False, yes=True)
+            with mock.patch.object(A.S, "download") as dl, mock.patch.object(A.S, "say"), mock.patch.object(A.S, "ok"):
+                got = A.side_file(a, repo, path, mdir, "block", (path, 3, sha))
+            dl.assert_not_called()
+            self.assertTrue(os.path.samefile(got, old))
+
+
 class DenseAllInVram(unittest.TestCase):
     """--model qwen38-27b (Qwen3.8-27B, the whole file in one GPU's VRAM): the context a GPU holds, a stop on a GPU too
     small (before any download or build), one GPU only, unsloth's file picked by its prefix."""
@@ -2677,6 +2759,42 @@ class GatedRepo(unittest.TestCase):
                 A.fetch_files(Namespace(download_model=False, yes=False), Path(d), groups)
             ask.assert_not_called()
             self.assertTrue((mdir / "m.gguf.done").exists())
+
+
+class UncensorStep(unittest.TestCase):
+    """--uncensor: the shipped edit for the model's base (1017 / 1214) into the config; --no-uncensor takes it out."""
+
+    def run_step(self, model, cfg, on=True):
+        with mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "warn") as warn:
+            A.uncensor_step(Namespace(model=model, uncensor=on, no_uncensor=not on), cfg)
+        return json.loads(cfg.read_text(encoding="utf-8")), warn
+
+    def test_files_shipped(self):
+        for f in set(A.ABL_FILES.values()):
+            p = A.ROOT / "data" / "abl" / f
+            self.assertTrue(p.is_file(), p)
+            self.assertEqual(p.read_bytes()[:4], b"ABL2")
+
+    def test_base_picks_file_and_off_removes(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d) / "abyss-x.json"
+            for model, f in (("v41", "dsv41-1017.abl"), ("v41-1214", "dsv41-1214.abl"), ("v41-1214-maya", "dsv41-1214.abl")):
+                cfg.write_text(json.dumps({"exe": "e", "args": []}), encoding="utf-8")
+                c, _ = self.run_step(model, cfg)
+                self.assertEqual(Path(c["uncensor"]).name, f)
+                self.assertEqual(c["exe"], "e")
+                c, _ = self.run_step(model, cfg, on=False)
+                self.assertNotIn("uncensor", c)
+
+    def test_other_models_left_alone(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d) / "abyss-x.json"
+            for model in ("v41-1214-abl", "v4", "qwen4-35b"):
+                cfg.write_text(json.dumps({"exe": "e"}), encoding="utf-8")
+                c, warn = self.run_step(model, cfg)
+                self.assertNotIn("uncensor", c)
+                warn.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

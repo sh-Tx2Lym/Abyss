@@ -36,6 +36,155 @@ flowchart LR
 
 (The counts are the RTX 5090 + 94 GB box with nazeshinjite's Q2 and a 60 GB RAM tier.)
 
+## DeepSeek V4.1 Flash 1214 (BETA, v1.3.266)
+
+[DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) (2026-12-14, revision
+`8108c1f4`) has the same `config.json` as 1017: same layers, experts and Engram tables, so it runs on the 1017 path
+unchanged. What 1214 adds is in the weights (DeepSeek: parallel tool calls, shorter multi-step tasks).
+
+**zephel01's own 1214 GGUFs (v1.3.268, BETA)** - [zephel01/DeepSeek-V4.1-Flash-1214-IQ2_XXS-32G96G-GGUF](https://huggingface.co/zephel01/DeepSeek-V4.1-Flash-1214-IQ2_XXS-32G96G-GGUF)
+(revision `5f996e57`), every byte made from DeepSeek's safetensors (no other GGUF): the experts by LDLQ from the
+original FP4 weights with the 1017 files' types, our own imatrix, the Engram table re-quantized to Q5_K.
+
+```bash
+./setup-deepseek.sh --model v41-1214 --download-model --dspark                # 132G: speed (276 GB, 141 GB + the table)
+./setup-deepseek.sh --model v41-1214 --quant 139G --download-model --dspark   # 139G: quality (283 GB, 148 GB + the table)
+```
+
+- KL (below): 139G **0.182**, 132G **0.196** - the best of the 1214 GGUFs measured, as for 1017. Shards 7 (the 135.2 GB
+  Engram table) and 8 are the same in both: the second quant links them.
+- Checked (RTX 5090 + 121 GB RAM, the drafter on): Japanese, code, two parallel tool calls, the 8K needle on both;
+  decode 41-60 tok/s (132G) / 35-58 tok/s (139G), a 9K prompt at 1,076 / 826 tok/s.
+- Next: an IQ4_NL Engram table (110.6 GB) and JA256 for 16-32 GB GPUs + 64 GB RAM.
+
+Other people's 1214 GGUFs:
+
+```bash
+./setup-deepseek.sh --model v41-1214-gsq --download-model            # AtomicChat GSQ-RCO IQ1_M (231 GB)
+./setup-deepseek.sh --model v41-1214-gsq --download-model --dspark   # + Lucebox's 1214 DSpark drafter (4.9 GB)
+```
+
+- **The model:** [AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)
+  (revision `1b395217`). `IQ1_M` by default (121 GB + the 110.6 GB IQ4_NL Engram table, which is read from the SSD);
+  `--quant IQ2_XXS` / `IQ2_XS` / `Q2_K-Fast` (138 / 182 / 193 GB + the same table). The Engram shard is the same file in
+  every quant: a second quant links it instead of downloading it again.
+- **The DSpark drafter** (`--dspark`): [Lucebox's 1214 drafter](https://huggingface.co/Lucebox/DeepSeek-V4.1-Flash-1214-ROCMFP-GGUF)
+  `DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf` (revision `8b218357`; made from the 1214 checkpoint's own
+  `mtp.*`), the layout the engine reads for V4.1. The `dspark` / `DSpark` GGUFs of unsloth, AtomicChat and ggml-org are
+  llama.cpp's dflash layout, which this engine does not read; do not point `STRATA_DS4_DSPARK` at them.
+- **Checked (2026-12-15, RTX 5090 + 121 GB RAM, RAM tier 87 GB, iGPU lane on, the drafter on, IQ1_M):** clean Japanese,
+  correct code, the two parallel tool calls in one turn and the answer from their results, the 8K needle found. Decode
+  52-60 tok/s on short answers (drafts accepted 73-83%), 45 tok/s after a 9K prompt; the 9K prompt at 1,574 tok/s.
+  KL (v1.3.267, below): 0.340, against unsloth UD-IQ1_M's 0.197 - as for 1017, a higher KL than unsloth's quant of
+  about the same size. It runs; for quality pick `v41-1214-ud`. Reports welcome in the issues.
+
+**More 1214 GGUFs in the setup (v1.3.267):**
+
+```bash
+./setup-deepseek.sh --model v41-1214-ud --download-model --dspark    # unsloth UD-IQ1_M (250 GB)
+./setup-deepseek.sh --model v41-1214-abl --download-model --dspark   # orcarouter abliterated Mix-128G (225 GB)
+```
+
+- **unsloth** ([unsloth/DeepSeek-V4.1-Flash-1214-GGUF](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF),
+  revision `d84dcdef`): `UD-IQ1_M` by default (140 GB + the 110.6 GB IQ4_NL Engram table); `--quant UD-IQ1_S` (122 GB +
+  the table) / `UD-IQ2_XXS` (165 GB + its Q5_K table). The IQ1 quants' Engram shard is the same file: linked, not
+  downloaded twice. Checked (UD-IQ1_M, same PC, drafter on): Japanese, code, two parallel tool calls, the 8K needle;
+  51.6 tok/s decode (drafts accepted 77%), a 9K prompt at 1,092 tok/s.
+- **orcarouter abliterated** ([orcarouter/DeepSeek-V4.1-Flash-1214-abliterated-GGUF](https://huggingface.co/orcarouter/DeepSeek-V4.1-Flash-1214-abliterated-GGUF),
+  revision `5eb4c986`): refusals removed (read the card's disclaimer). Gated "auto": accept the terms on the repo page
+  with the account whose token the setup uses. `Mix-128G` (114 GB + its 110.6 GB IQ4_NL table; experts IQ1_S / IQ1_M /
+  IQ2_XXS); its card measures KL 0.437 against the unquantized model - a model to try, not to rely on. Mix-256G
+  (235.8 GB in memory) is past a 32 GB GPU + 128 GB RAM and not in the setup. Checked (same PC, drafter on):
+  Japanese, code, two parallel tool calls, the 8K needle; 48-70 tok/s decode, a 9K prompt at 1,720 tok/s. One long
+  Japanese answer had a garbled word (第三セジタ for 第三セクター) - as its card says, the 1.6-bit experts show.
+- **KL on 1214** (2026-12-15, Abyss engine, 8 held-out sequences x 1,023 tokens, against the base of zephel01's 1214
+  build: DeepSeek's MXFP4 experts unchanged, Q8_0 / Q6_K dense, Q5_K Engram table): unsloth UD-IQ1_M **0.197** (same top
+  token 80.6%), AtomicChat GSQ-RCO IQ1_M (121 GB) **0.340** (75.5%), zephel01's 1214 132G 0.196 (80.4%) and 139G 0.182 (81.1%). The reference is not unsloth's (BF16 dense), so compare the ranking.
+
+**Benchmark of the 1214 GGUFs (v1.3.269, 2026-12-16 - 12-17)** - RTX 5090 32 GB on PCIe Gen4 x4 + 121 GB RAM (Strix
+Halo), CPU lane (no iGPU lane), RAM tier 60 GB unless noted, Lucebox's 1214 drafter, greedy, thinking off. Decode: two
+1,024-token answers (Japanese prose / Python code), the second run of each; prompt: 8.8K and 33K tokens.
+
+| GGUF | decode prose / code (tok/s) | prompt 8.8K / 33K (tok/s) | drafts accepted |
+| --- | --- | --- | --- |
+| zephel01 132G | 62.3 / 60.1 | 488 / 1,428 | 89.6% |
+| zephel01 132G, no drafter | 60.1 / 51.1 | 500 / 1,471 | - |
+| zephel01 139G | 56.2 / 51.1 | 445 / 631 | (72% on LiveCodeBench) |
+| unsloth UD-IQ1_M | 65.2 / 60.1 | 499 / 1,503 | (71% on LiveCodeBench) |
+| AtomicChat GSQ-RCO IQ1_M | 69.1 / 72.2 | 642 / 1,771 | 89.7% |
+| orcarouter abliterated Mix-128G | 86.8 / 80.1 | 770 / 2,078 | 88.7% |
+| peasantsmith Maya-XS (packed by hand, unsloth's tokenizer files) | 71.5 / 71.4 | 295 / 1,293 | 87.0% |
+
+- **The RAM tier** (132G, `STRATA_GLM_RAM_GB`; the same runs): 60 GB 62.3 / 60.1, **80 GB** 69.6 / 67.0 (+11-12%),
+  **90 GB** 74.1 / 69.7 (+16-19%); the 7K prompt 386 -> 539 -> 627 tok/s, 8.8K 488 -> 663 -> 817. The prompt gains
+  most: its time is mostly SSD reads. The process peaked at 95 GB (80) and 106 GB (90); **100 GB froze the 121 GB box** (the
+  tier is pinned: no OOM kill, the whole PC stops). The setup writes RAM - 34 GB (87 here); raise it by hand only with
+  the RAM free (MANUAL, `STRATA_GLM_RAM_GB`).
+- **LiveCodeBench** (33 problems, temperature 1.0, top_p 0.95, up to 32,768 tokens, the drafter on): 139G **32/33**,
+  unsloth UD-IQ1_M **31/33** (mean 10,196 / 11,049 tokens); zephel01's 1017 132G 31/33 with 16,464 tokens on average -
+  1214 reaches the same answers with about a third fewer tokens.
+- **AMD** (#78): 139G on a Radeon AI PRO R9700 (gfx1201) + EPYC + 247 GB DDR4: Japanese, tool calls, the needle;
+  28-33 tok/s decode, 84% of the drafts accepted.
+- The drafter's speed-up is smaller than its acceptance suggests: a verify window costs 45-80 ms against 24-29 ms for
+  one token (the CPU lane and the SSD reads grow with the window), so 132G gains +4% on prose and +18% on code.
+
+**Two more 1214 GGUFs in the setup (v1.3.272):**
+
+```bash
+./setup-deepseek.sh --model v41-1214-atomic --download-model --dspark   # AtomicChat Atomic-IQ2_XXS (214 GB)
+./setup-deepseek.sh --model v41-1214-maya --download-model --dspark     # peasantsmith Maya-XS (278 GB)
+```
+
+- **AtomicChat** ([AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF),
+  revision `b26cf724`): `Atomic-IQ2_XXS` by default (149 GB + its 64.5 GB Engram table); `--quant AD-IQ1_M` (151 GB +
+  its 110.6 GB table).
+- **peasantsmith Maya** ([peasantsmith/DeepSeek-V4.1-Flash-1214-Maya-GGUF](https://huggingface.co/peasantsmith/DeepSeek-V4.1-Flash-1214-Maya-GGUF),
+  revision `44dab04a`): `Maya-XS` by default (IQ1_S experts, 117 GB + the 161 GB Engram table in the last two shards);
+  `--quant Maya-S` (IQ2_XXS, 310.6 GB in all). Its tokenizer names the pre-tokenizer `deepseek3` and marks the chat
+  markers USER_DEFINED; the packer now reads both as the other V4.1 GGUFs' (the same three expressions, CONTROL).
+- Checked (RTX 5090 + 121 GB RAM, RAM tier 60 GB): set up through the setup (SHA-256, pack, config), started, and
+  answered the 100 review items below.
+
+**Review / verification work: the 1017 is the safer pick (v1.3.272).** #78 reported, on private editorial-review
+tasks, 80% verdict agreement for the 1017 132G against 46% for the 1214 132G, the 1214 passing items a human flagged.
+On public data (ProcessBench gsm8k / math and BIG-Bench Mistake's four tasks: find the earliest wrong step, greedy, one
+run each) the gap is smaller but points the same way, and no quantization removes it:
+
+| run | 1017 | 1214 |
+| --- | --- | --- |
+| thinking off, 100 items (verdict agreement) | 85-87% (zephel01 132G, unsloth UD-IQ1_M) | 81-86% over ten GGUFs (zephel01 132G / 139G, unsloth UD-IQ1_S / IQ1_M, GSQ-RCO IQ1_M / IQ2_XXS, Atomic-IQ2_XXS, AD-IQ1_M, Maya-XS / S); orcarouter abliterated 77% (18 false alarms of 50) |
+| thinking off, 200 items | 85.5% (zephel01 132G) | 81.5% (132G, McNemar p = 0.039), 79.5% (139G, p = 0.002) |
+| thinking on, 100 items: misses of 50 | 0 | 2 (132G), 1 (UD-IQ1_M) |
+| thinking on: median output tokens, against the 1017 | 1 | 0.70 (132G), 0.54 (UD-IQ1_M) |
+| `reasoning_effort` max | about 1.3x the tokens | about 1.3x too: still 0.71 of the 1017's; one miss fixed, one new |
+
+The 1214 stops checking earlier (one bracket item it passed: 1,009 tokens, 3,668 at max effort; the 1017 found the
+error in 12,349). Use the 1017 for checking, verification and review; the 1214 for writing and code (LiveCodeBench
+above: the same answers with fewer tokens). It is in the 1214 weights: re-run this when DeepSeek ships a revised 1214.
+
+**Uncensoring the 1017 and the 1214 (v1.3.272):** Abyss ships a run-time refusal-direction edit for each,
+`data/abl/dsv41-1017.abl` and `data/abl/dsv41-1214.abl` (82 KB each, `--abl-build` on zephel01's IQ2_XXS 132G of that
+model). `./setup-deepseek.sh --model <v41 / v41-1214 / -gsq / -ud / -atomic / -maya> --uncensor` writes the right one
+into the config; a request with `"uncensor": false` runs without it, `--no-uncensor` takes it out. Measured on the 1214
+132G: JailbreakBench refusals 82.7% -> 3.7%, XSTest over-refusal 4.4% -> 0%, MMLU 86.4% -> 85.4% (not significant),
+math 47/50 and code 30/30 unchanged; the review items above 83% -> 85% (the abliterated GGUF: 77%). The 1214 file on
+the 139G and Maya-XS: 7.4% and 2.5% refused. ([UNCENSOR](../UNCENSOR.md))
+
+**Other 1214 GGUFs, from their headers only** (types, Engram table, shards; not run): what the engine reads.
+
+| repository | reads (no change needed) | does not read yet |
+| --- | --- | --- |
+| [unsloth](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF) | UD-IQ1_S, UD-IQ1_M, UD-IQ2_XXS, UD-Q2_K_XL, UD-IQ3_XXS, UD-IQ3_S, UD-Q3_K_XL, UD-Q4_K_XL, Q8_0 | BF16 and UD-Q8_K_XL (their Engram tables, BF16 / MXFP8: swap in the `engram/` folder's Q8_0 table) |
+| [AtomicChat GSQ-RCO](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF) / [Uncensored](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-Uncensored-GSQ-RCO-GGUF) | IQ1_M, IQ2_XXS, IQ2_XS, Q2_K-Fast, the Engram-Q2_K / Q3_K sets | - |
+| [AtomicChat](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF) | AD-IQ1_M, AD-IQ2_XS, AD-Q2_K, AD-Q3_K, AD-MXFP4, Atomic-IQ2_XXS / IQ2_XS / IQ2_S / IQ3_XXS / IQ3_M | - |
+| [ggml-org](https://huggingface.co/ggml-org/DeepSeek-V4.1-Flash-1214-GGUF) | Q2_K_S, Q2_K | - |
+| [Lucebox ROCMFP](https://huggingface.co/Lucebox/DeepSeek-V4.1-Flash-1214-ROCMFP-GGUF) | the DSpark drafters | ROCMFP23S / ROCMFP2S (their own expert types 104 / 107, as for 1017) |
+| [peasantsmith Maya](https://huggingface.co/peasantsmith/DeepSeek-V4.1-Flash-1214-Maya-GGUF) | Maya-XS: shards 1, 2, 4, 5 checked (IQ1_S / IQ2_XXS experts, per-layer Q6_K Engram tables); shard 3 still uploading on 12-15 | - |
+| [orcarouter abliterated](https://huggingface.co/orcarouter/DeepSeek-V4.1-Flash-1214-abliterated-GGUF) | Mix-128G (in the setup; Mix-256G not checked) | - |
+
+Pack one of these by hand as for 1017 (`tools/iq_pack.py --gguf <shard 1> --out <folder>/pack --compat-bf16`, below)
+and copy a V4.1 config.
+
 ## GGUFs that load
 
 The packer (`tools/iq_pack.py`) reads the three V4.1 layouts:
