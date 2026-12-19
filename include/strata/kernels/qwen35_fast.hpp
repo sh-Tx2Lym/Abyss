@@ -52,7 +52,8 @@ void attn_decode(const float* q, const uint16_t* kc, const uint16_t* vc, int n_h
 size_t attn_rows_part_floats(int rows, int n_head, int head_dim, int max_ids);
 bool attn_decode_rows(const float* q, const uint16_t* kc, const uint16_t* vc, const int32_t* ids, int ld_ids,
                       const int32_t* steps, int rows, int max_ids, int n_head, int n_head_kv, int head_dim, float scale,
-                      float* part, float* out, cudaStream_t s, int hpw = 0, int kv = 0);
+                      float* part, float* out, cudaStream_t s, int hpw = 0, int kv = 0, bool any_group = false);
+// (any_group: the shapes attn_decode runs its split kernel for too - a caller that does not need attn_decode's bits)
 /// A39: attn_decode_rows' grouped kernel - a block per (KV head, chunk, row) over all its group's query heads (8 / 12 /
 /// 16), the queries and scores in LDS.  The same arguments and part layout; not attn_decode's bits.  false: other G.
 /// attn_decode_rows takes it with STRATA_Q35_ROWS_GRP=N (N rows or more; hpw 0).

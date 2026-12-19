@@ -101,6 +101,21 @@ Lossy settings (Maya-S-v2, 5090): `STRATA_GLM_DEFER=1` -19% a token, nll +0.063.
 8 GB cards (issue #23, an RTX A2000 Laptop): Maya-S-v2 starts with its dense pack re-quantized to IQ4_XS (5.6 -> 3.6
 GiB, the recipe in [Small VRAM](SMALL-VRAM.md)); 4-4.7 tok/s there, bound by a 512 GB SSD's reads.
 
+### Hydra-1-Flash (beta, v1.3.273)
+
+[perplexity-ai/hydra-1-flash](https://huggingface.co/perplexity-ai/hydra-1-flash) (MIT): Perplexity's multi-agent RL
+fine-tune of GLM-5.3-Flash (the same architecture; Abyss runs it on the GLM path). Our GGUF is made from Perplexity's
+FP8 release (GPTQ with our own calibration).
+
+| file (source) | size | quality | speed | use |
+| --- | ---: | --- | --- | --- |
+| [Hydra-1-Flash-IQ2_XXS-32G96G](https://huggingface.co/zephel01/Hydra-1-Flash-IQ2_XXS-32G96G-GGUF) (zephel01) | 96.5 GB | KL 0.381 against the FP8, top-1 83.9%. Thinking off: review items (ProcessBench / BIG-Bench Mistake, 100) 79% (GLM-5.3 32G96G 77%), LegalBench 10 tasks x 20: 166/200 (165) | 5090, RAM tier 60: 8K prompt 1,104 tok/s, decode 51.9 tok/s | `--model hydra` |
+
+As a plain chat model it is about the same as GLM-5.3-Flash; its training is for web research with Perplexity's
+harness (tools, several agents), which Abyss does not provide. Japanese: the main facts right, without broken
+characters, but it adds plausible wrong details. The Abyss pack skips the NextN (MTP) layer (the RL left it
+unchanged).
+
 ### Ornith-1.5-122B (Qwen3.5-MoE)
 
 Download counts not surveyed. UD-Q4_K_XL holds all its experts in 32 GB of VRAM + a 60 GB RAM tier: no SSD reads.
@@ -113,8 +128,9 @@ Download counts not surveyed. UD-Q4_K_XL holds all its experts in 32 GB of VRAM 
 
 ### Qwen3.5-122B-A10B (Qwen3.5-MoE)
 
-Ornith-1.5-122B's layout. Our quant sets up with one command, `./setup-deepseek.sh --model qwen35` (from v1.3.100). The
-numbers below are the README table's, which gives no version and no conditions.
+Ornith-1.5-122B's layout. Our quant sets up with one command, `./setup-deepseek.sh --model qwen35` (from v1.3.100); images
+too from v1.3.277 (unsloth's mmproj-BF16 with `abyss-vision`, NVIDIA; IQ3_XXS-B2 read a newspaper's headline and described a
+photo). The numbers below are the README table's, which gives no version and no conditions.
 
 | file (source) | size | quality | speed | use |
 | --- | ---: | --- | --- | --- |
@@ -125,7 +141,8 @@ numbers below are the README table's, which gives no version and no conditions.
 ornith-ai's official GGUFs, on the 122B's qwen35moe path with the NextN drafter from the file. Speeds: RTX 5090 held to
 8 / 12 / 16 GB with `STRATA_GLM_VRAM_GB`, 32K context, a 4K prompt + 512 tokens, greedy, median of 3 (v1.3.136);
 llama.cpp at the same VRAM with its best `--n-cpu-moe`, prompts with `-ub 4096`. Cyber-Tiel-Coder, the same shapes, is
-here too.
+here too. Both read images from v1.3.277 (each repo's BF16 mmproj, the same tensors, with `abyss-vision`; RTX 5090, Q4_K_M:
+a newspaper's headline read word for word and a photo described, in English and Japanese).
 
 | file (source) | size | quality | speed | use |
 | --- | ---: | --- | --- | --- |
@@ -157,7 +174,7 @@ Tencent's semantics gives the same top-1 on a short prompt (KL 0.0006-0.23 a pos
 | `Q4_K_M` (same repository) | 127.2 GB | not measured | not measured | |
 | `32G96G` (ours: [zephel01/Hy4-flash-32G96G-GGUF](https://huggingface.co/zephel01/Hy4-flash-32G96G-GGUF); Q3_K experts on the 18 layers that matter most for Japanese, IQ2_XXS on the rest, IQ4_NL Engram table; v1.3.199) | 92.9 GB | Japanese long explanations 44 / 60 answers with every fact right, other Japanese questions 49 / 60 (temp 0.9, 2 seeds + temp 0); KL 0.567 on a 457-token mixed text (the model card) | decode 52.2 tok/s (v1.3.199, RAM tier 60 GB, median of 3: 52.4 / 52.2 / 51.2; 79-83% of experts in VRAM) | 32 GB GPU + 96 GB RAM, long Japanese answers |
 
-Our `32G96G` sets up with one command: `./setup-deepseek.sh --model hy4` (beta, NVIDIA, one GPU, text only; the pack and
+Our `32G96G` sets up with one command: `./setup-deepseek.sh --model hy4` (beta, NVIDIA, one GPU; images too from v1.3.277; the pack and
 the config, [MANUAL](MANUAL.md#hy4-flash-beta)).
 
 ### Inkling 2 Mini (v1.3.183)
@@ -238,7 +255,8 @@ DSpark stays the default).
 
 orcarouter's abliterated (uncensored) model, [orcarouter/Inkling-2-Mini-abliterated-GGUF](https://huggingface.co/orcarouter/Inkling-2-Mini-abliterated-GGUF)
 (`Mix-16G` 15.7 GB, `Mix-12G` 11.6 GB; mixed per-layer types), runs from v1.3.197 (`./setup-deepseek.sh --model
-inkling2mini-abl`, `--quant Mix-12G` for the smaller one; [MANUAL](MANUAL.md)). KL on the 3,071-position set:
+inkling2mini-abl`, `--quant Mix-12G` for the smaller one; [MANUAL](MANUAL.md)); images too from v1.3.277 (ggml-org's
+mmproj of Inkling 2 Mini, Mix-16G: a newspaper's headline and a photo read right). KL on the 3,071-position set:
 
 | | Mix-16G | Mix-12G |
 | --- | --- | --- |
@@ -406,6 +424,30 @@ text (across the indexer's 2,176) and the answer part of an English and a Japane
 | --- | ---: | --- | --- | --- |
 | `IQ2_XXS` (Xylolabs'; IQ2_XXS gate / up, IQ2_XS down, the rest Q8_0 / BF16 / F32) | 82.84 GB | KL mean (median) 0.210 (0.056) / 0.165 (0.064; 0.130 past 2,176) / 0.395 (0.023) / 1.01 (0.0004) (raw / text / en answer / ja answer), the same top token at 87.5 / 86.6 / 81.8 / 83.5%; nll on the text 1.756 (MX 1.662). Xylolabs' own (llama.cpp against the original): chat 0.252 / 84.0%. Greedy English and Japanese answers right; a needle in a 4.6K chat found | decode 21.7 tok/s (24 GB: 14.3); after the batched 4K prompt 22.1, after 16K 17.3 (v1.3.224); prompts ~90 tok/s (4K and 16K; a 4K prompt ~45 seconds; a token at a time ~20.7, 24 GB ~13.8); the 4.6K needle chat decoded at 14.4 | a 24-32 GB NVIDIA GPU + 64 GB RAM or more; not measured: smaller GPUs, a 64 GB-RAM PC, AMD |
 
+### NemoChonk-Nano (beta)
+
+Mistral's [NemoChonk-Nano-95B-A7B-Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) ("Mistral 5 Nano", GGUF architecture `nemochonk`): 40 blocks over 3
+residual streams - 32 gated-delta-product mixers, 8 attention blocks with one KV head and a DSA indexer (past 2,048
+positions) - and a latent MoE of 512 experts (top 10, ReLU^2) in 28 of them. Third-party GGUFs as their makers
+quantized them ([MANUAL](MANUAL.md#nemochonk-nano-beta)); license: Mistral 5 Ecosystem Open-Weight License. In this
+version: a batched prompt path (chunked gated delta product, the DSA indexer, the lend shadow), decode with the RAM
+tier's experts on the CPU lane (on by default), a 32,768-token context (measured through the server; the engine's
+needles pass at 64K), text only, NVIDIA, one GPU; MTP drafts opt-in only (`STRATA_NC_MTP=1`: slower with the CPU lane on, leave it off).
+unsloth's UD-Q4_K_XL is the recommended file and the one measured: RTX 5090 (PCIe Gen4 x4) + 121 GB RAM, RAM tier 60 GB.
+Earlier, our own BF16 + MXFP4 conversion of Mistral's weights (59.9 GB, not on Hugging Face) against llama.cpp on the
+same file: KL 0.00059 a position (4,590 positions), the same top token at 98.9%. The other files load but are not
+fully measured.
+
+| file (source) | size | experts | state | use |
+| --- | ---: | --- | --- | --- |
+| `UD-Q4_K_XL` ([unsloth](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF), 2 shards; **recommended**) | 53.4 GB | 47.9 GB: MXFP4 (as Mistral's weights); the rest Q8_0 | measured: llama.cpp perplexity 11.7226; KL 0.00134 against llama.cpp on the same file, the same top token at 98.0%; decode 156-159 tok/s with the CPU lane (llama.cpp 90.9, `-ncmoe 19`); prompts 2K 1,292 tok/s, 8K 3,187, 32K 5,682, 64K 5,875 (llama.cpp pp2048 229); ~65 s to the server ready; through the server Japanese, effort low / high, a tool round trip, a JSON schema and needles at 14K / 21.8K in a 32K context pass | `--model nemochonk-nano-ud` |
+| `IQ2_XXS` ([AtomicChat](https://huggingface.co/AtomicChat/NemoChonk-Nano-95B-A7B-GGUF)) | 28.9 GB | 23.5 GB: IQ2_XXS, Q2_K down in 2 layers; the rest Q8_0 | loads and runs on an RTX 5090, every expert in VRAM (a 22.0 GB pool); not fully measured | `--model nemochonk-nano` |
+| `Q4_K_M` (AtomicChat, 2 shards) | 59.1 GB | 55.7 GB: Q4_K / Q6_K; the rest Q4_K / Q6_K | loads; not fully measured | `--model nemochonk-nano --quant Q4_K_M` |
+| `IQ2_XXS` / `Q4_K_M` ([AtomicChat's Uncensored](https://huggingface.co/AtomicChat/NemoChonk-Nano-95B-A7B-Uncensored-GGUF)) | 28.9 / 59.1 GB | as AtomicChat's | loads; not fully measured | `--model nemochonk-nano-unc` (`--quant Q4_K_M`) |
+| `IQ2_M` ([ggml-org](https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF)) | 37.0 GB | 29.8 GB: IQ2_S / IQ3_S; the rest Q8_0 | loads; not fully measured | `--model nemochonk-nano-ggml` |
+| `MXFP4` (ggml-org) | 59.9 GB | 47.9 GB: MXFP4; the rest BF16 | measured: llama.cpp perplexity 11.7124; KL 0.00055 against llama.cpp on the same file, the same top token at 99.0%; decode 116-117 tok/s (llama.cpp 69.8, `-ncmoe 23`); prompts 8K 2,826 tok/s, 32K 5,498 (llama.cpp pp2048 213); through the server Japanese, effort low / high, a tool round trip and a JSON schema pass | `--model nemochonk-nano-ggml --quant MXFP4` |
+| `MXFP4_MOE` ([lmstudio-community](https://huggingface.co/lmstudio-community/NemoChonk-Nano-95B-A7B-Preview-GGUF), 2 shards) | 55.2 GB | 47.9 GB: MXFP4 (as Mistral's weights); the rest Q8_0 | measured (the same layout as unsloth's): llama.cpp perplexity 11.7216; KL 0.00141 against llama.cpp on the same file, the same top token at 97.6%; decode 157-160 tok/s (llama.cpp 90.5, `-ncmoe 19`); prompts 8K 3,171 tok/s, 32K 5,670 (llama.cpp pp2048 230); through the server Japanese, effort low / high, a tool round trip and a JSON schema pass | `--model nemochonk-nano-lms` |
+
 ### Gemma 4 26B-A4B (beta)
 
 Google's Gemma 4 26B-A4B-it (GGUF architecture `gemma4`): 30 layers, 25 with a 1,024-position sliding window and 5 with
@@ -427,6 +469,20 @@ now (no batched prompt path), so a 32K prompt takes ~3 minutes.
 | --- | ---: | --- | --- | --- |
 | `UD-Q4_K_XL` (unsloth's) | 17.0 GB | KL 0.0058, top-1 97.7% (KL 0.0142 to Q8_0) | 202 tok/s (4K, all in VRAM); 173 at 12 GB | a 12-24 GB NVIDIA GPU + 32 GB RAM or more (8 GB not measured) |
 | `Q8_0` (unsloth's) | 26.9 GB | KL 0.0040, top-1 98.4% | 185 tok/s (4K, all in VRAM); 139 at 16 GB | a 32 GB NVIDIA GPU, or 16-24 GB + 32 GB RAM or more |
+
+### Muse-Glimmer-1.5-30B (beta)
+
+Meta's Muse-Glimmer-1.5-30B (Apache-2.0; GGUF architecture `muse-glimmer`): dense 28B, 52 layers - 39 with a 2,048-position
+sliding window and 13 with global attention. The files are unsloth's [GGUFs](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF),
+pinned to commit `29b3d2c` (`./setup-deepseek.sh --model muse-glimmer`; [MANUAL](MANUAL.md#muse-glimmer-15-30b-beta)). NVIDIA,
+one GPU, text only. Quality: KL against llama.cpp on the same file. Speeds: RTX 5090, all in VRAM, decode without drafts
+and prompts at 2K / 8K / 32K, Abyss against llama.cpp (llama-bench). The n-gram drafts are on; the repo's DFlash-2
+drafter is opt-in (`STRATA_MUSE_DFLASH`, ~3.1 GB of VRAM, the same output): UD-Q4_K_XL 102-178 tok/s.
+
+| file | size | quality | decode | prompt 2K / 8K / 32K | use |
+| --- | ---: | --- | ---: | ---: | --- |
+| `UD-Q4_K_XL` (unsloth's; the default) | 15.7 GB | KL 0.00037, top-1 99.3% | 87 (llama.cpp 85) | 4,427 / 4,283 / 3,920 (llama.cpp 4,223 / 4,006 / 3,738) | a 16-32 GB NVIDIA GPU + 32 GB RAM |
+| `Q8_0` (unsloth's) | 29.6 GB | KL 0.00046, top-1 98.6% | 53 (llama.cpp 53) | 4,229 / 4,053 / 3,812 (llama.cpp 4,104 / 3,918 / 3,665) | a 32 GB NVIDIA GPU (no room for the DFlash-2 drafter) |
 
 ### Xing4.1-Preview (beta)
 
@@ -461,11 +517,13 @@ tokens, median of 3. The three derivatives have the same shapes, so setup uses Q
 | unsloth's other files (`--quant UD-IQ2_XXS` / `UD-IQ3_XXS` / `UD-Q6_K` / `Q8_0` and more) | 7.21 / 10.93 / 21.98 / 29.05 GB | KL against llama.cpp on the same file 0.0005-0.0025 | with drafts, all in VRAM / 12 GB / 8 GB: UD-IQ2_XXS 114 / 117 / 81, UD-IQ3_XXS 141 / 140 / 27, UD-Q6_K 110 / 19 / 13, Q8_0 108 / 12 / 11 | setup offers the largest that fits the GPU |
 | OrcaCyber-Nano-1.0 `Mix-13G` / `Mix-15.7G` ([orcarouter/OrcaCyber-Nano-1.0](https://huggingface.co/orcarouter/OrcaCyber-Nano-1.0), gated; `--model orcacyber-nano`, `--quant Mix-15.7G`, v1.3.234; [MANUAL](MANUAL.md#setup-in-one-command)) | 13.0 / 15.7 GB | not measured | Mix-13G, all in VRAM, 32K, 512 tokens: code 177.3 tok/s, Japanese prose 128.9 (19.4 GB); with its own DFlash 2 drafter code 193.2 (+9%, the same output; 21.8 GB) (2026-12-01). Mix-15.7G not measured | defensive security work; its own image encoder |
 | OrcaSAQ-2-Cyber-27B-Uncensored `SAQ2` ([orcarouter/OrcaSAQ-2-Cyber-27B-Uncensored-GGUF](https://huggingface.co/orcarouter/OrcaSAQ-2-Cyber-27B-Uncensored-GGUF), gated; `--model orcasaq2-cyber-unc`, v1.3.234) | 15.7 GB | not measured | the same way: code 181.4 tok/s, Japanese prose 123.8 (20.9 GB, 2026-12-01). OrcaCyber-Nano's DFlash 2 gives no gain (181.4 -> 179.8) | refusals removed by its maker; text only |
-| Qwen3.8-27B-Uncensored-Cyber `Q4_K_M` / `Q8_0` ([philbert440/Qwen3.8-27B-Uncensored-Cyber-GGUF](https://huggingface.co/philbert440/Qwen3.8-27B-Uncensored-Cyber-GGUF); `--model qwen38-27b-cyber`, `--quant Q8_0`, v1.3.243) | 19.0 / 28.6 GB | Abyss's 30-question security set: 30 of 30, no refusals; it thinks long (5,003 tokens on average, 5 answers ran to 8K). KL not measured | all in VRAM, 32K, 512 tokens, greedy, code / Japanese: 73.3 / 71.9, 55.6 / 56.5 tok/s. From v1.3.244 drafting with the repo's separate NextN file (1.68 GB; 71-74% accepted, the same output): 102.8 / 116.0 (23.8 GB), 79.2 / 93.1 (30.1 GB) | refusals removed and a security fine-tune by its maker; text only |
+| Qwen3.8-27B-Uncensored-Cyber `Q4_K_M` / `Q8_0` ([philbert440/Qwen3.8-27B-Uncensored-Cyber-GGUF](https://huggingface.co/philbert440/Qwen3.8-27B-Uncensored-Cyber-GGUF); `--model qwen38-27b-cyber`, `--quant Q8_0`, v1.3.243) | 19.0 / 28.6 GB | Abyss's 30-question security set: 30 of 30, no refusals; it thinks long (5,003 tokens on average, 5 answers ran to 8K). KL not measured | all in VRAM, 32K, 512 tokens, greedy, code / Japanese: 73.3 / 71.9, 55.6 / 56.5 tok/s. From v1.3.244 drafting with the repo's separate NextN file (1.68 GB; 71-74% accepted, the same output): 102.8 / 116.0 (23.8 GB), 79.2 / 93.1 (30.1 GB) | refusals removed and a security fine-tune by its maker; images too from v1.3.277 (its own mmproj) |
 
 ### Ternary Bonsai 2.5 27B (beta, v1.3.205)
 
 prism-ml's Ternary-Bonsai-2.5-27B: Qwen3.8-27B with ternary weights in a blockwise Hadamard basis ([MANUAL](MANUAL.md#ternary-bonsai-25-27b-beta)).
+Images from v1.3.277: the repo's BF16 mmproj (unquantized, Qwen3.8-27B's tensors) with strata-vision; PTQ1_0 read a
+newspaper's headline word for word and described a photo, in English and Japanese.
 Quality: SCORE over 3,071 positions of English, Japanese and code (`bench/qwen35dense/score.ids`), KL against Qwen3.8-27B
 Q8_0 on the same engine. Speeds: RTX 5090, iGPU lane off, a 4K prompt + 512 tokens, median of 3 (`bench/bonsai/speed.txt`).
 
@@ -490,7 +548,8 @@ tokens, median of 3, a 128K context.
 
 ### 9B dense models (Qwen3.5-9B's shapes)
 
-All run on the dense `qwen35` path with Qwen3.5-9B's shapes (SenseNova-Loop-9B loops over them); text only, one GPU.
+All run on the dense `qwen35` path with Qwen3.5-9B's shapes (SenseNova-Loop-9B loops over them); text only (SenseNova-Loop-9B reads images too from v1.3.277: sensenova's mmproj with
+`abyss-vision`), one GPU.
 Speeds on an RTX 5090. The three QSA files run 7 of the 8 full-attention layers through the indexer; their quality is
 against the same file run dense (`STRATA_Q35_QSA=0`) at 128K.
 
@@ -505,7 +564,8 @@ against the same file run dense (`STRATA_Q35_QSA=0`) at 128K.
 
 ### Qwen3.8-Flash-Next (qwen4exp)
 
-Details, packing and the drafter: [docs/qwen38](qwen38/README.md). KL is against the NVFP4 teacher (seq 0-9, 2,048
+Images from v1.3.277 (unsloth's mmproj-BF16 with `abyss-vision`, NVIDIA; 16G64G read a newspaper's headline and
+described a photo, in English and Japanese). Details, packing and the drafter: [docs/qwen38](qwen38/README.md). KL is against the NVFP4 teacher (seq 0-9, 2,048
 context) unless it says llama.cpp; speeds are a 4K prompt, 512 tokens, median of 3, with the MTP drafter, RTX 5090
 (PCIe Gen4 x4) + 94 GB RAM, iGPU lane off.
 

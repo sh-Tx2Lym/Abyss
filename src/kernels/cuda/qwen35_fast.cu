@@ -3017,7 +3017,7 @@ bool attn_decode_rows_grp(const float* q, const uint16_t* kc, const uint16_t* vc
 }
 bool attn_decode_rows(const float* q, const uint16_t* kc, const uint16_t* vc, const int32_t* ids, int ld_ids,
                       const int32_t* steps, int rows, int max_ids, int n_head, int n_head_kv, int head_dim, float scale,
-                      float* part, float* out, cudaStream_t s, int hpw, int kv) {
+                      float* part, float* out, cudaStream_t s, int hpw, int kv, bool any_group) {
     if (rows <= 0) return true;
     if (head_dim != kD || max_ids <= 0 || n_head_kv <= 0 || n_head % n_head_kv != 0) return false;
     // attn_decode's own kernel for this shape: attn_split takes G % 8 == 0 (G <= 64) unless STRATA_Q35_ATTN=1, and
@@ -3030,7 +3030,7 @@ bool attn_decode_rows(const float* q, const uint16_t* kc, const uint16_t* vc, co
     if (grp_min > 0 && rows >= grp_min && hpw == 0 &&
         attn_decode_rows_grp(q, kc, vc, ids, ld_ids, steps, rows, max_ids, n_head, n_head_kv, head_dim, scale, part, out, s, kv))
         return true;
-    if (mode != 1 && G % 8 == 0 && G <= 64) return false;
+    if (!any_group && mode != 1 && G % 8 == 0 && G <= 64) return false;
     const int n_chunks = (max_ids + kChunk - 1) / kChunk;
     // heads a block: more share a K / V row load, fewer give more blocks (a token's single row: 1 = attn_part's grid)
     if (hpw <= 0 || G % hpw != 0 || hpw == 5 || (hpw > 6 && hpw != 8)) hpw = rows_hpw(G, rows, n_chunks);
@@ -3777,6 +3777,14 @@ void set_rope_yarn(const float* freq, int half, float mscale) {
     }
     g_yarn = on != 0;
     check("set_rope_yarn");
+}
+
+// strata/kernels/module_warm.hpp: this file's module loaded now (CUDA's lazy loading: else at its first launch)
+void warm_module() {
+#if !defined(__HIPCC__)
+    cudaFuncAttributes a;
+    if (cudaFuncGetAttributes(&a, add_rms_rows_kernel) != cudaSuccess) cudaGetLastError();
+#endif
 }
 
 }  // namespace strata::kernels::q35

@@ -22,6 +22,7 @@ import json
 import math
 import os
 import re
+import time
 import uuid
 import zlib
 from dataclasses import dataclass, field
@@ -76,7 +77,7 @@ def ink_tool_names(messages: list[dict]) -> list[dict]:
 class ChatTemplate:
     """The model's chat template, rendered with the same Jinja settings as transformers' apply_chat_template."""
 
-    def __init__(self, path: str | Path, bos_token: str = "", dsml41: bool = False):
+    def __init__(self, path: str | Path, bos_token: str = "", dsml41: bool = False, eos_token: str = ""):
         def raise_exception(message):
             raise jinja2.exceptions.TemplateError(message)
 
@@ -95,6 +96,7 @@ class ChatTemplate:
         self.dsml41 = dsml41 and respell_dsml41(tree)
         self.template = env.from_string(tree)
         self.bos_token = bos_token
+        self.eos_token = eos_token
         # DeepSeek V4 (the DSML tool-call template): thinking is the template's `thinking` (off unless asked), with
         # reasoning_effort "high" / "max" on top.  The server's levels map to: none -> off, low -> thinking,
         # high -> thinking + high, max -> thinking + max; a request without a level thinks (as llama.cpp serves it).
@@ -146,11 +148,45 @@ class ChatTemplate:
         # to ..."; it raises on enable_thinking false with an effort other than off, so the server's levels map to one
         # effort and enable_thinking is not passed
         self.qwen4 = "'Reasoning effort is set to '" in self.source and "<|im_start|>" in self.source
+        # Mistral (tokenizer v13+: Mistral 5 NemoChonk, Magistral, Ministral 3): [INST] turns with no generation prompt;
+        # the model opens its own reasoning ([THINK] ... [/THINK], special tokens) or answers at once, and writes a call
+        # as [TOOL_CALLS]NAME[ARGS]{json}.  The template opens with {{ bos_token }} and closes an assistant turn with
+        # {{ eos_token }}.  v15 (NemoChonk) adds [MODEL_SETTINGS]{"reasoning_effort": low / high / max}[/MODEL_SETTINGS]
+        # before the first user turn (high when absent, anything else is the template's error) and has no "off": the
+        # server's thinking off is its low, and the answer's split is the parser's (a turn without [THINK] is content)
+        self.mistral = ("[SYSTEM_PROMPT]" in self.source and "[TOOL_CALLS]" in self.source and
+                        "[ARGS]" in self.source and "[INST]" in self.source)
+        self.mistral_effort = self.mistral and "[MODEL_SETTINGS]" in self.source and "reasoning_effort" in self.source
+        # Muse-Glimmer: messages addressed to recipients (<|start|>assistant to=self / commentary / user / TOOL
+        # <|message|> ... <|eom|> / <|eot|>), calls as <atem:function_calls>; reasoning_effort low / medium / high /
+        # xhigh (xhigh when absent) as "Reasoning strength: <n>." in the system turn - there is no thinking off
+        self.muse = "<|start|>assistant to=" in self.source and "atem:function_calls" in self.source
 
     def render(self, messages: list[dict], tools: list[dict] | None = None, add_generation_prompt: bool = True,
                **kwargs) -> str:
         off = False
-        if self.dsv4:
+        # response_format's schema (openai_to_messages): a template that has a place for it gets it (Mistral v15's
+        # [MODEL_SETTINGS]); for every other one it is not a template variable
+        schema = kwargs.pop("json_schema", None)
+        if self.mistral:
+            kwargs.pop("effort_raw", None)
+            think_off = kwargs.pop("enable_thinking", True) is False
+            level = kwargs.pop("reasoning_effort", None)
+            if self.mistral_effort:   # (none / low: low - there is no off; high; max; no level: the template's high)
+                kwargs["reasoning_effort"] = ("low" if think_off or level in ("none", "low") else
+                                              level if level in ("high", "max") else None)
+                if isinstance(schema, dict) and schema:
+                    kwargs["json_schema"] = schema
+            kwargs.setdefault("bos_token", self.bos_token or "<s>")
+            kwargs.setdefault("eos_token", self.eos_token or "</s>")
+            # (the template writes a system message wherever it stands - [SYSTEM_PROMPT] .. [/SYSTEM_PROMPT]: the late
+            # ones the server made user turns for the other templates are system messages here, where it put them)
+            if any(m.get("_late_system") for m in messages):
+                messages = [dict(m, role="system") if m.get("_late_system") else m for m in messages]
+            if tools:   # (the template reads OpenAI's form, {"type": "function", "function": {...}})
+                tools = [t if t.get("type") == "function" and "function" in t else {"type": "function", "function": t}
+                         for t in tools]
+        elif self.dsv4:
             off = kwargs.pop("enable_thinking", True) is False
             level = kwargs.pop("reasoning_effort", None)
             raw = kwargs.pop("effort_raw", None)
@@ -186,6 +222,23 @@ class ChatTemplate:
             # (Inkling 2 Small's template - llama.cpp PR #32187's - reads OpenAI's form only, {"type": "function",
             # "function": {...}}; the Mini's reads either and renders both the same)
             if tools:
+                tools = [t if t.get("type") == "function" and "function" in t else {"type": "function", "function": t}
+                         for t in tools]
+        elif self.muse:   # (the server's none / low / high / max: low / low / high / xhigh; a raw template level wins)
+            raw = kwargs.pop("effort_raw", None)
+            off = kwargs.pop("enable_thinking", True) is False
+            level = kwargs.pop("reasoning_effort", None)
+            ok = ("low", "medium", "high", "xhigh")
+            kwargs["reasoning_effort"] = ("low" if off or level == "none" else raw if raw in ok else
+                                          "xhigh" if level == "max" else level if level in ok else None)
+            off = False   # (no think block to close: the effort says it)
+            kwargs.setdefault("bos_token", self.bos_token or "<|begin_of_text|>")   # (the template opens with it)
+            # (the template's "Current date" line: strftime_now is not in this environment)
+            kwargs.setdefault("current_date", time.strftime("%Y-%m-%d"))
+            if isinstance(schema, dict) and schema:   # (the template's place for response_format: its system turn)
+                kwargs["response_format"] = {"type": "json_schema", "json_schema": {"schema": schema}}
+            messages = ink_tool_names(messages)   # (a result is headed with its call's name: <|start|>tool NAME)
+            if tools:   # (the template reads either form; OpenAI's, as the others get it)
                 tools = [t if t.get("type") == "function" and "function" in t else {"type": "function", "function": t}
                          for t in tools]
         elif self.giga:   # (GigaChat4: no effort levels - thinking on or off)
@@ -494,7 +547,9 @@ def _late_system_to_user(messages: list[dict]) -> list[dict]:
     results): the user's own words stay the last thing the model reads.  Claude Code's compaction request ends with
     the user's "summarize, do NOT call any tools" and then a system note (files read before, deferred tools, agent
     types); read last, the note made Qwen3.8-27B call Read instead of summarizing ("summarization produced empty
-    response").  The same place every turn, so the conversation cache still matches."""
+    response").  The same place every turn, so the conversation cache still matches.
+    (The moved messages are marked `_late_system`: a template that takes a system message anywhere - Mistral's -
+    gets them as system messages again, in the place chosen here; ChatTemplate.render.)"""
     out: list[dict] = []
     words = -1                                       # index of the last user message with the user's own words
     for i, m in enumerate(messages):
@@ -502,10 +557,10 @@ def _late_system_to_user(messages: list[dict]) -> list[dict]:
             words = len(out) if m.get("role") == "user" else -1
             out.append(m)
         elif words >= 0 and words == len(out) - 1:   # right after it: in before it (several keep their order)
-            out.insert(words, dict(m, role="user"))
+            out.insert(words, dict(m, role="user", _late_system=True))
             words += 1
         else:
-            out.append(dict(m, role="user"))
+            out.append(dict(m, role="user", _late_system=True))
     return out
 
 
@@ -619,6 +674,12 @@ def openai_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dict]:
             kwargs["_think_on"] = True
         elif k == "reasoning_effort" and "enable_thinking" not in kwargs:
             kwargs.update(effort_kwargs(v))
+    # response_format json_schema: the schema itself, for a template with a place for it (Mistral v15's
+    # [MODEL_SETTINGS]; ChatTemplate.render drops it for every other one)
+    rf = req.get("response_format")
+    js = rf.get("json_schema") if isinstance(rf, dict) and rf.get("type") == "json_schema" else None
+    if isinstance(js, dict) and isinstance(js.get("schema"), dict) and js["schema"]:
+        kwargs["json_schema"] = js["schema"]
     # "required" / a named function: the answer starts with the call (Service.prepare; from Strata #790)
     if tools and tc == "required":
         kwargs["_force_tool"] = ""
@@ -755,6 +816,7 @@ THINK_END = "</think>"
 THINK_END_HY4 = "</think:opensource>"   # Hy4-flash's end-of-reasoning token
 THINK_END_ERNIE = "</ernie:think>"       # ERNIE 5.5's
 THINK_END_GEMMA = "<channel|>"            # Gemma 4's (the reasoning channel's close)
+THINK_END_MISTRAL = "[/THINK]"            # Mistral's (v13+ tokenizers: [THINK] ... [/THINK], special tokens)
 CALL_START = "<tool_call>"
 CALL_END = "</tool_call>"
 FUNC_START = "<function="                       # Qwen's form: <function=NAME><parameter=P>V</parameter>...</function>
@@ -1643,6 +1705,329 @@ class InklingCalls:
         return self._close(cut=True) if self.state == "json" else []
 
 
+# Muse-Glimmer: a turn is messages, each <|start|>assistant to=RECIPIENT<|message|>BODY then <|eom|> (more messages
+# follow) or <|eot|> (the turn's end).  The prompt ends with <|start|>assistant, so the first header is the model's
+# " to=..." alone.  Recipients: self (its reasoning), commentary (text the user sees before or between calls), user (the
+# answer), anything else a tool's name - the body an <atem:function_calls> block, one call a message.  The markers are
+# special tokens; the header between them is ordinary text
+MUSE_START, MUSE_MESSAGE, MUSE_EOM, MUSE_EOT = "<|start|>", "<|message|>", "<|eom|>", "<|eot|>"
+MUSE_TEXT_TO = ("user", "commentary", "all", "final", "")
+
+
+def muse_call_open(name: str) -> str:
+    """A required call's opening in Muse-Glimmer's form, after the prompt's <|start|>assistant (MuseMessages reads the
+    rest)."""
+    return " to=" + name + MUSE_MESSAGE
+
+
+def parse_atem_calls(body: str, schemas: dict | None = None) -> list[ToolCall]:
+    """A Muse-Glimmer call message's body (<atem:function_calls><atem:invoke name=..><atem:parameter name=..>..) -> its
+    calls: the XML form without the atem: prefix (parse_xml_calls)."""
+    return parse_xml_calls(body.replace("<atem:", "<").replace("</atem:", "</"), schemas)
+
+
+class MuseMessages:
+    """Muse-Glimmer's messages out of the token stream, ahead of the text parser (as InklingCalls): a header (the text
+    between <|start|> - or the turn's start - and <|message|>) is never text; it says what the body is.  A reasoning
+    message (to=self) is the parser's reasoning, its <|eom|> the think end (the caller's think_end_id: returned as not
+    this reader's); a text message (user / commentary) is content, its <|eom|> dropped; any other recipient is a call
+    message, read to its <|eom|> / <|eot|> and parsed as one tool_call event (or text when it is not a call to a
+    declared tool).  <|eot|> is a stop token: the caller ends the turn and finish() closes an open call."""
+
+    HDR_MAX = 64                     # header tokens at most: more is not a header - text
+
+    def __init__(self, tok, start: int, message: int, eom: int, parser: "OutputParser"):
+        self.tok, self.start, self.message, self.eom = tok, start, message, eom
+        self.parser = parser
+        self.state, self.hdr, self.body, self.name = "hdr", [], [], ""   # (the prompt ends inside the first header)
+
+    @staticmethod
+    def recipient(header: str) -> str:
+        h = header.strip()
+        k = h.rfind("to=")
+        return h[k + 3:].strip() if k >= 0 else (h if h not in ("assistant",) else "")
+
+    def start_call(self, name: str) -> None:
+        """The prompt ended inside a call's header (a required call, muse_call_open): its body comes next."""
+        self.state, self.body, self.name = "call", [], name
+        self.parser.state, self.parser.lead = "content", True
+
+    def push(self, t: int) -> list[Event] | None:
+        """One generated id.  None: not this reader's - the caller handles it as before; a list: taken."""
+        if self.state == "hdr":
+            if t == self.message:
+                to = self.recipient(self.tok.decode(self.hdr))
+                self.hdr = []
+                if to == "self":
+                    self.state = "reason"
+                    if self.parser.state == "content":   # (a reasoning message after text: reasoning again)
+                        evs = self.parser.finish()
+                        self.parser.state, self.parser.lead = "reasoning", False
+                        return evs
+                    return []
+                if to in MUSE_TEXT_TO or to.startswith(("user", "commentary")):
+                    self.state = "text"
+                    if self.parser.state == "reasoning":   # (no reasoning message first: the answer starts here)
+                        self.parser.state, self.parser.lead = "content", True
+                    return []
+                self.state, self.body, self.name = "call", [], to
+                if self.parser.state == "reasoning":
+                    self.parser.state, self.parser.lead = "content", True
+                return []
+            if t == self.start:
+                self.hdr = []
+                return []
+            self.hdr.append(t)
+            if len(self.hdr) > self.HDR_MAX:   # (not a header: its text)
+                text, self.state, self.hdr = self.tok.decode(self.hdr), "text", []
+                return self.parser.feed(text)
+            return []
+        if self.state == "call":
+            if t in (self.eom, self.start):
+                evs = self._close()
+                self.state = "hdr" if t == self.start else "between"
+                return evs
+            self.body.append(t)
+            return []
+        if t == self.start:
+            self.state, self.hdr = "hdr", []
+            return []
+        if t == self.eom:
+            was = self.state
+            self.state = "between"
+            return None if was == "reason" else []   # (the reasoning's end: the caller's think end)
+        if self.state == "between":   # (text outside a message: the answer's, as written)
+            self.state = "text"
+        return None
+
+    def _close(self, cut: bool = False) -> list[Event]:
+        text, name = self.tok.decode(self.body), self.name
+        self.body, self.name = [], ""
+        calls = parse_atem_calls(text, self.parser.schemas)
+        if not calls and cut and "<atem:function_calls" in text and "</atem:function_calls>" not in text:
+            return []                    # (the output ended inside a call: never half a call as text)
+        if not calls:                    # (not a call this request can take: the text, as the parser would)
+            return [Event("content", text)] if text.strip() else []
+        if self.parser.no_calls:
+            return [Event("calls_refused")]
+        self.parser.state, self.parser.lead = "content", True
+        return [Event("tool_call", call=c) for c in calls]
+
+    def finish(self) -> list[Event]:
+        """The turn ended (its <|eot|>, or the output's end) inside a call message: read what came."""
+        if self.state != "call":
+            return []
+        self.state = "between"
+        return self._close(cut=True)
+
+
+# Mistral (v11+ tokenizers; NemoChonk's v15): a call is [TOOL_CALLS]NAME[ARGS]{json}, one marker a call, the turn's
+# end (</s>) after the last; [CALL_ID]id may stand between the name and [ARGS] (v11); the markers are special tokens
+MISTRAL_THINK = "[THINK]"
+MISTRAL_CALLS, MISTRAL_ARGS, MISTRAL_CALL_ID = "[TOOL_CALLS]", "[ARGS]", "[CALL_ID]"
+
+
+def mistral_call_open(name: str) -> str:
+    """A required call's opening in Mistral's form (the prompt ends with it; MistralCalls reads the rest): the named
+    tool's [TOOL_CALLS]NAME[ARGS], or the marker alone for "any" (the model writes the name)."""
+    return MISTRAL_CALLS + (name + MISTRAL_ARGS if name else "")
+
+
+class MistralArgStream(InkArgStream):
+    """The streaming view of a Mistral call's body: the arguments object alone (the name stands before [ARGS])."""
+
+    def __init__(self, on_start, name: str):
+        super().__init__(on_start)
+        self.name, self.phase = name, "v2"   # (InkArgStream's place right before the arguments' "{")
+
+
+class MistralCalls:
+    """Mistral's calls out of the token stream ([TOOL_CALLS], [ARGS] and [CALL_ID] are special tokens, so this works
+    on ids, ahead of the text parser - the same text typed in an answer is text): after [TOOL_CALLS] the header (the
+    tool's name) is read to [ARGS], then the arguments' JSON to the next [TOOL_CALLS] or the turn's end, and becomes
+    one tool_call event.  While the JSON is written it is read as it comes (MistralArgStream): the call is announced
+    ("tool_start") at its "{" and its arguments go out piece by piece ("tool_args"), as the other forms' do.
+    Not a call - text, never a failed request: a tool the request did not declare, a body that is not a JSON object
+    (the call's own text goes out, markers included, so the client sees what was written), a marker without [ARGS]
+    (its header's text; nothing when the output ended there).  Nothing closes a Mistral call but the next marker or
+    the turn's end, so the output's end is read like any other: an announced call is closed as far as it came, an
+    unannounced body is a call if it is one, else its text.  The older form ([TOOL_CALLS][{"name": .., "arguments": ..}, ..], tokenizers before v11) is read
+    too: a header that opens with "[" or "{" is a JSON list of calls."""
+
+    HDR_MAX = 64                     # header tokens at most (a tool's name): more is not a header - text
+
+    def __init__(self, tok, calls: int, args: int, parser: "OutputParser", call_id: int | None = None,
+                 think: int | None = None):
+        self.tok, self.calls, self.args, self.call_id, self.think = tok, calls, args, call_id, think
+        self.parser = parser
+        self.state, self.hdr, self.body, self.name = "idle", [], [], ""   # idle | hdr | cid | json | list
+        self.stream, self.scall, self.dec, self.sent = None, None, None, 0
+
+    def start_header(self) -> None:
+        """The prompt ended with [TOOL_CALLS] (a required call, any tool): the name comes next."""
+        self.state, self.hdr = "hdr", []
+        self.parser.state, self.parser.lead = "content", True
+
+    def start_call(self, name: str) -> None:
+        """[ARGS] was read (or the prompt ended with [TOOL_CALLS]NAME[ARGS]): the arguments' JSON comes next."""
+        self.state, self.body, self.name = "json", [], name
+        self.parser.state, self.parser.lead = "content", True   # (a call: any reasoning is over)
+        self.scall = None
+        self.stream = MistralArgStream(self._announce, name)   # (the streaming view)
+        self.dec = codecs.getincrementaldecoder("utf-8")(errors="replace") \
+            if self.stream is not None and hasattr(self.tok, "token_bytes") else None
+        self.sent = 0                    # (a tokenizer without token_bytes: the decoded body's characters fed so far)
+
+    def _announce(self, name: str) -> bool:
+        if not name or not self.parser._declared(name):
+            return False                 # (not a call this request can take: the whole body decides at its end)
+        self.scall = ToolCall(name=name, arguments={})
+        return True
+
+    def _stream_text(self, t: int) -> str:
+        if self.dec is not None:
+            return self.dec.decode(self.tok.token_bytes(t))
+        text = self.tok.decode(self.body)
+        if text.endswith("�"):
+            return ""                    # (a character still split across tokens)
+        delta, self.sent = text[self.sent:], len(text)
+        return delta
+
+    def _stream_push(self, t: int) -> list[Event]:
+        if self.stream is None or self.stream.phase in ("hold", "after", "broken"):
+            return []
+        before = self.scall
+        pieces = self.stream.feed(self._stream_text(t))
+        out = [Event("tool_start", call=self.scall)] if self.scall is not None and before is None else []
+        return out + [Event("tool_args", p, call=self.scall) for p in pieces if p]
+
+    def _flush(self) -> list[Event]:
+        """A call starts: what the text parser still holds goes out first - reasoning the model did not close (the call
+        ends it, as llama.cpp's Mistral parser reads it), or the answer's text without the newlines before the call."""
+        p = self.parser
+        if p.state == "reasoning":
+            text, p.buf = p.buf, ""
+            p.state, p.lead = "content", True
+            p.fence, p.line, p.ticks = "", "", 0
+            return [Event("reasoning", text)] if text.strip("\n") else []
+        if p.state != "content":
+            return []                    # (a call in another form is open in the text: it goes on)
+        text, p.buf = p.buf.rstrip("\n"), ""
+        if p.lead:
+            text = text.lstrip("\n")
+        p.lead = True
+        return [Event("content", p._track(text))] if text else []
+
+    def push(self, t: int) -> list[Event] | None:
+        """One generated id.  None: not this reader's - the caller handles it as before; a list: taken (the events
+        to send, often none)."""
+        if t == self.calls:
+            out = self._flush() if self.state == "idle" else self._close()
+            if self.parser.no_calls:     # (tool_choice "none": neither a call nor text - the caller ends the answer)
+                return out + [Event("calls_refused")]
+            self.state, self.hdr = "hdr", []
+            return out
+        if self.state == "idle":
+            return None
+        if t == self.think and t is not None:
+            # the model opens its reasoning after a call (the chunks come in any order): the call ends here
+            out = self._close()
+            if self.parser.state == "content":
+                self.parser.state, self.parser.lead = "reasoning", False
+            return out
+        if self.state == "hdr":
+            if t == self.args:
+                self.start_call(self.tok.decode(self.hdr).strip())
+                return []
+            if t == self.call_id and t is not None:
+                self.state, self.name = "cid", self.tok.decode(self.hdr).strip()
+                return []
+            self.hdr.append(t)
+            text = self.tok.decode(self.hdr)
+            if text.lstrip()[:1] in ("[", "{"):          # (the older form: a JSON list of calls)
+                self.state, self.body, self.hdr = "list", self.hdr, []
+                return []
+            if len(self.hdr) > self.HDR_MAX:
+                self.state, self.hdr = "idle", []
+                return self.parser.feed(text)
+            return []
+        if self.state == "cid":
+            if t == self.args:
+                self.start_call(self.name)
+            return []                    # (the call's id: the server gives its own)
+        self.body.append(t)
+        return self._stream_push(t) if self.state == "json" else []
+
+    def _calls(self, calls: list) -> list[Event]:
+        self.parser.state, self.parser.lead = "content", True
+        return [Event("tool_call", call=c) for c in calls]
+
+    def _close(self, cut: bool = False) -> list[Event]:
+        """The call ended: the next [TOOL_CALLS], or the output's end (cut: nothing says the call was complete)."""
+        state, name = self.state, self.name
+        text = self.tok.decode(self.hdr if state in ("hdr", "cid") else self.body)
+        stream, scall = self.stream, self.scall
+        self.state, self.hdr, self.body, self.name = "idle", [], [], ""
+        self.stream, self.scall, self.dec = None, None, None
+        if state in ("hdr", "cid"):      # a marker with no [ARGS] after it: no call - its text, if any
+            text = text if state == "hdr" else name
+            return [Event("content", self.parser._track(text))] if text.strip() and not cut else []
+        if state == "list":
+            calls = []
+            try:
+                obj = json.loads(text)
+            except ValueError:
+                obj = None
+            for c in (obj if isinstance(obj, list) else [obj] if isinstance(obj, dict) else []):
+                fn = c.get("function", c) if isinstance(c, dict) else {}
+                args = fn.get("arguments", fn.get("parameters", {})) if isinstance(fn, dict) else None
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args) if args.strip() else {}
+                    except ValueError:
+                        args = None
+                nm = fn.get("name") if isinstance(fn, dict) else None
+                if not (isinstance(nm, str) and nm and isinstance(args, dict) and self.parser._declared(nm)):
+                    calls = []
+                    break
+                calls.append(ToolCall(name=nm, arguments=args))
+            if calls:
+                return self._calls(calls)
+            return [Event("content", self.parser._track(MISTRAL_CALLS + text))] if text.strip() else []
+        if scall is not None:
+            # announced while it was written: the call is what was streamed (closed as far as it came, when the
+            # output ended early or the body went wrong after the start) - the pieces sent are never taken back
+            tail = stream.close()
+            out = [Event("tool_args", tail, call=scall)] if tail else []
+            try:
+                scall.arguments = json.loads(stream.text())
+            except ValueError:           # (cannot happen: the pieces are json.dumps's)
+                scall.arguments = {}
+            self.parser.state, self.parser.lead = "content", True
+            return out + [Event("tool_call", call=scall)]
+        body, args, rest = text.strip(), None, ""
+        try:
+            args, end = json.JSONDecoder().raw_decode(body) if body else ({}, 0)
+            rest = body[end:].strip()
+            if isinstance(args, str):    # (the object written as a JSON string)
+                args = json.loads(args) if args.strip() else {}
+        except ValueError:
+            args = None
+        if isinstance(args, dict) and name and self.parser._declared(name):
+            out = self._calls([ToolCall(name=name, arguments=args)])
+            if rest and self.parser.state == "content":   # (text after the arguments: the answer's)
+                self.parser.lead = False
+                out.append(Event("content", self.parser._track(rest)))
+            return out
+        # not a call this request can take: the text as it was written
+        return [Event("content", self.parser._track(MISTRAL_CALLS + name + MISTRAL_ARGS + text))]
+
+    def finish(self) -> list[Event]:
+        """The output ended: an open call is read as far as it came.  The turn's end is where a Mistral call ends
+        (nothing closes it), so a whole JSON object there is a call like any other."""
+        return self._close(cut=True) if self.state != "idle" else []
+
+
 class OutputParser:
     """Incremental parser of the model's text. Feed deltas; get events. A tag split across deltas is held back
     until it is complete, so clients never see `<tool_` or `</thi`."""
@@ -2068,7 +2453,8 @@ class OutputParser:
                         self.buf = self.buf[len(self.buf) - keep:]
                     return out
                 # the special token's text ends this delta (Hy4-flash spells it </think:opensource>)
-                tag = next((t for t in (THINK_END_HY4, THINK_END_ERNIE, THINK_END_GEMMA) if t in self.buf), THINK_END)
+                tag = next((t for t in (THINK_END_HY4, THINK_END_ERNIE, THINK_END_GEMMA, THINK_END_MISTRAL)
+                            if t in self.buf), THINK_END)
                 i = self.buf.rfind(tag)
                 if i < 0:
                     i = len(self.buf)

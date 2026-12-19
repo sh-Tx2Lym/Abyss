@@ -321,11 +321,13 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/kernels/cuda/inkling_fast.cu
                           src/kernels/cuda/ling_fast.cu
                           src/kernels/cuda/raon_fast.cu
+                          src/kernels/cuda/nemochonk_fast.cu
                           src/kernels/cuda/giga_fast.cu
                           src/kernels/cuda/ds32_fast.cu
                           src/kernels/cuda/gemma4_fast.cu
                           src/kernels/cuda/head_prep_rows.cu
                           src/kernels/cuda/gqa_decode.cu
+                          src/kernels/cuda/muse_fast.cu
                           src/kernels/cuda/memt.cu
                           src/kernels/cuda/prompt_flash_attn.cu
                           src/kernels/cuda/exl3.cu
@@ -458,7 +460,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   # about arithmetic, and this one knows the ORDER the arithmetic happens in.
   add_library(strata_engine STATIC src/core/layer.cpp src/core/session.cpp src/core/expert_source.cpp src/core/remote_experts.cpp
     src/core/expert_cache.cpp src/core/native_head.cpp src/core/native_dense.cpp src/core/verify.cpp src/core/mtp.cpp
-    src/core/glm_model.cu src/core/glm_fast_path.cu src/core/glm_prefill.cu src/core/dsv4_fast_path.cu src/core/dsv41_fast_path.cu src/core/qwen35_fast_path.cu src/core/qwen35_dense_ram.cu src/core/glm_elastic.cu src/core/hy4_fast_path.cu src/core/inkling_fast_path.cu src/core/ling_fast_path.cu src/core/raon_fast_path.cu src/core/giga_bind.cu src/core/giga_fast_path.cu src/core/ds32_fast_path.cu
+    src/core/glm_model.cu src/core/glm_fast_path.cu src/core/glm_prefill.cu src/core/dsv4_fast_path.cu src/core/dsv41_fast_path.cu src/core/qwen35_fast_path.cu src/core/qwen35_dense_ram.cu src/core/glm_elastic.cu src/core/hy4_fast_path.cu src/core/inkling_fast_path.cu src/core/ling_fast_path.cu src/core/raon_fast_path.cu src/core/nemochonk_fast_path.cu src/core/nemochonk_prefill.cu src/core/giga_bind.cu src/core/giga_fast_path.cu src/core/ds32_fast_path.cu
     src/core/ds32_prefill.cu src/core/giga_prefill.cu src/core/gemma4_fast_path.cu src/core/memt_path.cu src/core/ernie_fast_path.cu src/core/prism_path.cu
     src/core/dsv4_verify.cu src/core/dspark.cu src/core/dflash2.cu src/core/ink_dspark.cu src/core/ink_dflash2.cu src/core/glm_abl.cu src/core/q4x_drafter.cu src/core/hop_link.cu src/core/part_port.cu src/core/shard_io.cpp)
   target_include_directories(strata_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -582,6 +584,13 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_link_libraries(hip_expert_kernel_bench PRIVATE strata_kernels strata_hip_runtime)
     add_test(NAME hip_expert_kernel_parity COMMAND hip_expert_kernel_bench --parity-only)
     set_tests_properties(hip_expert_kernel_parity PROPERTIES TIMEOUT 120)
+    # the Decode expert helper (STRATA_GLM_EXPERT_HELPER, #77) without a model: its answers against the same kernels
+    # on the model's GPU - two visible cards, or the helper on the one card itself (`hip_expert_helper --bench` times it)
+    add_executable(hip_expert_helper tests/hip/expert_helper.cpp)
+    target_include_directories(hip_expert_helper PRIVATE third_party/ggml)
+    target_link_libraries(hip_expert_helper PRIVATE strata_kernels strata_hip_runtime)
+    add_test(NAME hip_expert_helper COMMAND hip_expert_helper)
+    list(APPEND _strata_hip_tests hip_expert_helper)
     add_executable(hip_expert_cache_staging tests/hip/expert_cache_staging.cpp)
     target_link_libraries(hip_expert_cache_staging PRIVATE strata_engine)
     add_test(NAME hip_expert_cache_staging COMMAND hip_expert_cache_staging)
@@ -1199,6 +1208,12 @@ if(STRATA_NATIVE_EXPERTS)
     target_link_libraries(lane_q81_test PRIVATE strata_kernels_cpu)
     target_include_directories(lane_q81_test PRIVATE third_party/ggml)
     add_test(NAME lane_q81_test COMMAND lane_q81_test)
+    # the CPU lane's rows on NemoChonk-shaped experts (768 latent, 4096 hidden, ReLU^2, no gate role), its seven up /
+    # down type pairs against a scalar reference; `nc_lane_test --bench [threads]`: an expert's time
+    add_executable(nc_lane_test src/kernels/cpu/nc_lane_test.cpp)
+    target_link_libraries(nc_lane_test PRIVATE strata_kernels_cpu)
+    add_test(NAME nc_lane_test COMMAND nc_lane_test)
+    set_tests_properties(nc_lane_test PROPERTIES TIMEOUT 900)
   endif()
   if(STRATA_ENABLE_CUDA AND NOT STRATA_MMQ)
     # no MMQ: the wrapper's ggml-free helpers and a stub (mmq::built() is false)
@@ -1439,6 +1454,12 @@ if(STRATA_BUILD_TESTS)
   # in the engine's jobs (what the start-up timing compares with a copy over PCIe) - a benchmark, not a test
   add_executable(exl3_cpu_bench src/kernels/cpu/exl3_cpu_bench.cpp)
   target_link_libraries(exl3_cpu_bench PRIVATE strata_kernels_cpu)
+  # the native CPU lane rows on synthetic experts: --hash (the rows' bits: the same on every ISA), --st / --mt
+  # (timings; STRATA_FORCE_AVX2=1 / STRATA_NO_AVXVNNI=1 pick the ISA) - a benchmark, and a bit check by hand
+  if(STRATA_NATIVE_EXPERTS)
+    add_executable(native_lane_bench src/kernels/cpu/native_lane_bench.cpp)
+    target_link_libraries(native_lane_bench PRIVATE strata_kernels_cpu)
+  endif()
 
   if(UNIX AND NOT APPLE)
     add_executable(direct_file_async_test tests/platform/direct_file_async.cpp src/platform/direct_file.cpp)

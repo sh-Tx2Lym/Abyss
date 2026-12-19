@@ -85,6 +85,7 @@ class PickQuant(unittest.TestCase):
                                                      "extra": None})
         self.assertEqual(self.pick("glm", "32/96")["quant"], "32G96G")
         self.assertEqual(self.pick("glm", "32/128")["quant"], "32G128G")
+        self.assertEqual(self.pick("hydra", "32/96")["quant"], "32G96G")   # Hydra-1-Flash: one size (glm's engine path)
         self.assertEqual(self.pick("glm", "32/123")["quant"], "32G128G")   # 128 GB with an iGPU's carve-out
 
     def test_ornith_keeps_the_122b_and_names_the_397b(self):
@@ -346,7 +347,7 @@ class InkDSparkStep(unittest.TestCase):
             self.assertEqual(A.ink_dspark_found(models / repo / quant), self.dst)
             self.assertEqual(A.hf_file(repo, path), f"https://huggingface.co/{repo}/resolve/{m['revision']}/{path}")
         self.assertEqual(len({A.MODELS[k]["model_name"] for k in A.INK2M_KEYS}), len(A.INK2M_KEYS))
-        self.assertNotIn("inkling2mini-abl", A.INK2M_IMAGES)   # (orcarouter's repo has no image encoder)
+        self.assertIn("inkling2mini-abl", A.INK2M_IMAGES)   # (v1.3.277: its repo has none; the original's reads its pictures)
         m = A.MODELS["inkling2mini-unbound"]   # (v1.3.256: its Q4_K_M too, 17.8 GB)
         self.assertEqual(m["quants"], ("Q5_K_M", "Q4_K_M"))
         (path, size, sha), = m["files_by_quant"]["Q4_K_M"]
@@ -398,7 +399,8 @@ class InkDSparkStep(unittest.TestCase):
                     self.assertAlmostEqual(m["quant_gb"][quant][0], size / 1e9, delta=0.01)
                     self.assertTrue(m["quant_gb"][quant][1])
         self.assertIn("qwen38-27b-cyber", A.ORCA27)
-        self.assertTrue(A.MODELS["qwen38-27b-cyber"]["text_only"])
+        self.assertFalse(A.MODELS["qwen38-27b-cyber"].get("text_only"))   # (v1.3.277: its own mmproj)
+        self.assertIs(A.MODELS["qwen38-27b-cyber"]["mmproj"], A.Q27CYBER_MMPROJ)
         self.assertAlmostEqual(A.dense_shift("qwen38-27b-cyber", "Q8_0")[0], 9.63, delta=0.01)
         path, size, sha = A.MODELS["qwen38-27b-cyber"]["mtp_file"]
         self.assertEqual((path, size, len(sha)), ("mtp-Qwen3.8-27B-Uncensored-Cyber-Q4_0.gguf", 1680272000, 64))
@@ -922,10 +924,13 @@ class ToolkitSwitch(unittest.TestCase):
 
     def test_a_kept_config_takes_the_engines_lib_dirs(self):
         cfg = self.root / "abyss-dsv4-r9700.json"
-        mine = {"exe": "build-hip/strata", "backend": "hip", "lib_dirs": ["/home/u/rocm_sdk/lib"], "port": 8082,
+        # (an exe under the test's folder: a relative "build-hip/strata" became build-hip/abyss - migrate_config_exe -
+        # when the tests ran from a checkout with a HIP build in it, and the comparison below failed)
+        exe = str(self.root / "build-hip" / "strata")
+        mine = {"exe": exe, "backend": "hip", "lib_dirs": ["/home/u/rocm_sdk/lib"], "port": 8082,
                 "env": {"GPU_MAX_HW_QUEUES": "2", "STRATA_GLM_RAM_GB": "80"}}
         cfg.write_text(json.dumps(mine), encoding="utf-8")
-        extra = {"exe": "build-hip/strata", "backend": "hip", "lib_dirs": ["/opt/rocm/core-10.0/lib"], "env": {}}
+        extra = {"exe": exe, "backend": "hip", "lib_dirs": ["/opt/rocm/core-10.0/lib"], "env": {}}
         with mock.patch.object(A, "ROOT", self.root):
             A.write_config("dsv4-r9700", self.root / "pack", 65536, 8080, False, None, extra)
             got = json.loads(cfg.read_text(encoding="utf-8"))
@@ -1905,7 +1910,8 @@ class Hy4(unittest.TestCase):
                 mock.patch.object(A.S, "ask", side_effect=AssertionError("nothing to ask")), \
                 mock.patch.object(A.S, "run", side_effect=AssertionError("the pack is there")), \
                 mock.patch.object(A, "make_tools"), mock.patch.object(A.S, "step"), mock.patch.object(A.S, "say"), \
-                mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "warn") as warn:
+                mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "warn") as warn, \
+                mock.patch.object(A, "vision_sv_step") as self.vis:
             self.assertEqual(A.main(), 0)
         return flat, warn
 
@@ -1927,6 +1933,10 @@ class Hy4(unittest.TestCase):
         self.assertNotIn("gpu", got)
         self.assertIn("Hy4-flash", run)
         self.assertIn("--engine strata", run)
+        # (images, v1.3.277: AngelSlim's mmproj through strata-vision, the vocabulary under qwen2vl)
+        self.vis.assert_called_once()
+        self.assertEqual(self.vis.call_args.args[7:10], (A.HY4_MMPROJ, "hy4", "Hy4-flash"))
+        self.assertEqual(self.vis.call_args.args[3], flat / "32G96G" / "pack")
 
     def test_a_small_pc_is_warned_and_a_big_one_has_no_tier(self):
         with tempfile.TemporaryDirectory() as d:
@@ -2334,6 +2344,211 @@ class Ernie55(unittest.TestCase):
         self.assertIn("ERNIE-5.5-Flash-Preview runs on NVIDIA GPUs only", fail.call_args.args[0])
 
 
+class NemoChonk(unittest.TestCase):
+    """--model nemochonk-nano / -unc / -ggml / -lms / -ud (Mistral's NemoChonk-Nano-95B-A7B-Preview, third-party GGUFs,
+    BETA): the five entries and their pinned files, the context setup writes (one constant), the RAM tier, a plain mirror
+    of a repo linked (a folder of two shards; one file at the top level), the config, Mistral's chat template in place
+    of AtomicChat's simplified one, --context held to the constant, NVIDIA only."""
+    P = "NemoChonk-Nano-95B-A7B-Preview-"
+    GPU = {"index": 0, "name": "RTX 5090", "vram_gb": 32.0, "arch": "120", "count": 1}
+
+    def test_the_entries(self):
+        self.assertEqual(A.NEMOCHONK_KEYS, ("nemochonk-nano", "nemochonk-nano-unc", "nemochonk-nano-ggml",
+                                            "nemochonk-nano-lms", "nemochonk-nano-ud"))
+        want = {"nemochonk-nano": ("AtomicChat/NemoChonk-Nano-95B-A7B-GGUF", "IQ2_XXS", ("IQ2_XXS", "Q4_K_M")),
+                "nemochonk-nano-unc": ("AtomicChat/NemoChonk-Nano-95B-A7B-Uncensored-GGUF", "IQ2_XXS",
+                                       ("IQ2_XXS", "Q4_K_M")),
+                "nemochonk-nano-ggml": ("ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF", "IQ2_M", ("IQ2_M", "MXFP4")),
+                "nemochonk-nano-lms": ("lmstudio-community/NemoChonk-Nano-95B-A7B-Preview-GGUF", "MXFP4_MOE",
+                                       ("MXFP4_MOE",)),
+                "nemochonk-nano-ud": ("unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF", "UD-Q4_K_XL", ("UD-Q4_K_XL",))}
+        for key, (repo, quant, quants) in want.items():
+            m = A.MODELS[key]
+            self.assertEqual((m["repo"], m["quant"], m["quants"], m["prefix"]), (repo, quant, quants, key), key)
+            self.assertRegex(m["revision"], r"^[0-9a-f]{40}$", key)
+            self.assertEqual(A.REVISIONS[repo], m["revision"], key)
+            self.assertEqual((m["context"], m["pack_args"], m["env"]), (A.NEMOCHONK_CONTEXT, [], {}), key)
+            self.assertEqual(m["sampling"], {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005}, key)
+            self.assertTrue(m["nvidia_only"] and m["one_gpu_why"], key)
+            self.assertEqual(set(m["files_by_quant"]), set(quants), key)
+            for q, files in m["files_by_quant"].items():
+                names = [Path(f[0]).name for f in files]
+                self.assertTrue(all(n.startswith(self.P) and n.endswith(".gguf") for n in names), (key, q))
+                self.assertEqual(names, sorted(names), (key, q))          # (shard 1 first: the pack is made from it)
+                self.assertTrue(all(len(f[2]) == 64 and f[1] > 10**9 for f in files), (key, q))   # (unsloth's 2nd shard: 3.9 GB)
+                self.assertEqual(m["gb_by_quant"][q], -(-sum(f[1] for f in files) // 10**9), (key, q))
+                self.assertIn(q, A.NEMOCHONK_EXPERTS_GB, (key, q))
+                self.assertLess(A.NEMOCHONK_EXPERTS_GB[q], sum(f[1] for f in files) / 1e9, (key, q))
+        self.assertEqual(A.MODELS["nemochonk-nano"]["model_name"], "nemochonk-nano-95b-a7b")
+        self.assertEqual(A.MODELS["nemochonk-nano-unc"]["model_name"], "nemochonk-nano-95b-a7b-uncensored")
+        # the file sizes (bytes): AtomicChat's IQ2_XXS 28.9 GB and Q4_K_M 59.1 GB, ggml-org's 37.0, lmstudio's 55.2
+        size = {(k, q): sum(f[1] for f in fs) for k in want for q, fs in A.MODELS[k]["files_by_quant"].items()}
+        self.assertEqual(size, {("nemochonk-nano", "IQ2_XXS"): 28946523744, ("nemochonk-nano", "Q4_K_M"): 59052890624,
+                                ("nemochonk-nano-unc", "IQ2_XXS"): 28946523744,
+                                ("nemochonk-nano-unc", "Q4_K_M"): 59052890656,
+                                ("nemochonk-nano-ggml", "IQ2_M"): 37037981248,
+                                ("nemochonk-nano-ggml", "MXFP4"): 59897383776,
+                                ("nemochonk-nano-lms", "MXFP4_MOE"): 55182539680,
+                                ("nemochonk-nano-ud", "UD-Q4_K_XL"): 53382844864})
+        # AtomicChat's files: Mistral's template goes into the pack; the two others carry it
+        self.assertEqual([bool(A.MODELS[k].get("chat_template")) for k in want], [True, True, False, False, False])
+
+    def test_the_download_urls_are_pinned(self):
+        m = A.MODELS["nemochonk-nano"]
+        path = m["files_by_quant"]["Q4_K_M"][0][0]
+        self.assertEqual(path, self.P + "Q4_K_M/" + self.P + "Q4_K_M-00001-of-00002.gguf")
+        self.assertEqual(A.hf_file(m["repo"], path), "https://huggingface.co/AtomicChat/NemoChonk-Nano-95B-A7B-GGUF/"
+                         "resolve/00da9f5e09de51131679705f0e655ecf7e0412be/" + path)
+
+    def test_the_context_is_one_constant(self):
+        self.assertEqual(A.NEMOCHONK_CONTEXT, 32768)   # (the context the server was measured at: change it there)
+        self.assertEqual({A.MODELS[k]["context"] for k in A.NEMOCHONK_KEYS}, {A.NEMOCHONK_CONTEXT})
+        # (the places that spell the number out, which a new value must reach too: the help text, the manuals)
+        self.assertIn(f"a {A.NEMOCHONK_CONTEXT:,}-token context in this version", " ".join(A.__doc__.split()))
+        for page in ("MANUAL.md", "MANUAL.ja.md"):
+            text = (A.ROOT / "docs" / page).read_text(encoding="utf-8")
+            self.assertIn(f"`--max-context {A.NEMOCHONK_CONTEXT}`", text, page)
+
+    def test_the_ram_tier(self):
+        self.assertEqual([A.nemochonk_ram_tier(r) for r in (32, 48, 64, 94, 96, 121, 128, 256)],
+                         [20, 30, 46, 60, 60, 60, 60, 60])
+        self.assertGreaterEqual(60, max(A.NEMOCHONK_EXPERTS_GB.values()))   # (the cap holds every expert of any file)
+
+    def test_the_mistral_template_is_shipped(self):
+        src = A.NEMOCHONK_TEMPLATE.read_text(encoding="utf-8")
+        for mark in ("[SYSTEM_PROMPT]", "[TOOL_CALLS]", "[ARGS]", "[INST]", "[MODEL_SETTINGS]", "[THINK]"):
+            self.assertIn(mark, src)
+
+    def test_template_step(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "warn") as warn:
+            pack = Path(d) / "pack"
+            (pack / "tokenizer").mkdir(parents=True)
+            tpl = pack / "tokenizer" / "chat_template.jinja"
+            tpl.write_text("simplified")
+            self.assertTrue(A.template_step(pack, A.NEMOCHONK_TEMPLATE, "NemoChonk-Nano"))
+            self.assertEqual(tpl.read_bytes(), A.NEMOCHONK_TEMPLATE.read_bytes())
+            self.assertEqual((pack / "tokenizer" / "chat_template.gguf.jinja").read_text(), "simplified")
+            self.assertFalse(A.template_step(pack, A.NEMOCHONK_TEMPLATE, "NemoChonk-Nano"))   # (again: nothing to do)
+            tpl.write_text("edited by hand")
+            self.assertTrue(A.template_step(pack, A.NEMOCHONK_TEMPLATE, "NemoChonk-Nano"))
+            self.assertEqual((pack / "tokenizer" / "chat_template.gguf.jinja").read_text(), "simplified")  # (the GGUF's stays)
+            warn.assert_not_called()
+            self.assertFalse(A.template_step(pack, Path(d) / "none.jinja", "NemoChonk-Nano"))   # (no source: left alone)
+            self.assertEqual(tpl.read_bytes(), A.NEMOCHONK_TEMPLATE.read_bytes())
+            warn.assert_called_once()
+
+    def run_setup(self, d: Path, key: str, quant: str | None, ram: float, extra=(), gpu=None):
+        """main() for a nemochonk model with a plain mirror of its repo under <d>/data and its pack made: no build, no
+        network.  -> (the mirror, the quant's setup folder, the pack, the config, the warnings)"""
+        m = A.MODELS[key]
+        q = quant or m["quant"]
+        data = d / "data"
+        flat = data / "models" / m["repo"]
+        for f in m["files_by_quant"][q]:
+            (flat / f[0]).parent.mkdir(parents=True, exist_ok=True)
+            (flat / f[0]).write_bytes(Path(f[0]).name.encode())
+        pack = flat / q / "pack"
+        (pack / "tokenizer").mkdir(parents=True)
+        (pack / "native_experts.txt").write_text("x")
+        (pack / "tokenizer" / "chat_template.jinja").write_text("the GGUF's")
+        tune = Namespace(gpu_tune=mock.Mock())
+        argv = ["abyss_setup.py", "--model", key, "--data-dir", str(data), *(["--quant", quant] if quant else []), *extra]
+        pats = [mock.patch.object(sys, "argv", argv), mock.patch.object(A, "ROOT", d),
+                mock.patch.dict(sys.modules, {"abyss": tune}),
+                mock.patch.object(A.S, "gpu_info", return_value=gpu or self.GPU),
+                mock.patch.object(A.S, "ram_gb", return_value=ram),
+                mock.patch.object(A, "use_prebuilt", return_value=False), mock.patch.object(A, "build_engine"),
+                mock.patch.object(A.S, "pip_install"), mock.patch.object(A.S, "llama_cpp_reasons", return_value=[]),
+                mock.patch.object(A, "quant_files", side_effect=AssertionError("pinned: no file list")),
+                mock.patch.object(A, "verified", return_value=True), mock.patch.object(A.S, "check_shards"),
+                mock.patch.object(A.S, "download", side_effect=Hy4.no_fetch),
+                mock.patch.object(A.S, "ask", side_effect=AssertionError("nothing to ask")),
+                mock.patch.object(A.S, "run", side_effect=AssertionError("the pack is there")),
+                mock.patch.object(A, "make_tools"), mock.patch.object(A.S, "step"), mock.patch.object(A.S, "say"),
+                mock.patch.object(A.S, "ok")]
+        with contextlib.ExitStack() as st:
+            for pt in pats:
+                st.enter_context(pt)
+            warn = st.enter_context(mock.patch.object(A.S, "warn"))
+            say = A.S.say
+            self.assertEqual(A.main(), 0)
+            said = " ".join(str(c.args[0]) for c in say.call_args_list if c.args)
+        name = f"abyss-{key}-{q.lower()}.json"
+        return flat, flat / q, pack, json.loads((d / name).read_text(encoding="utf-8")), \
+            [c.args[0] for c in warn.call_args_list], said
+
+    def test_two_shards_in_a_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            flat, mdir, pack, got, warns, said = self.run_setup(d, "nemochonk-nano", "Q4_K_M", 121.0)
+            for f in A.MODELS["nemochonk-nano"]["files_by_quant"]["Q4_K_M"]:
+                # (beside the pack's folder under its own name: the engine opens <pack>/../<shard 1>)
+                self.assertTrue((mdir / Path(f[0]).name).samefile(flat / f[0]))
+            self.assertEqual((pack / "tokenizer" / "chat_template.jinja").read_bytes(), A.NEMOCHONK_TEMPLATE.read_bytes())
+            self.assertEqual((pack / "tokenizer" / "chat_template.gguf.jinja").read_text(), "the GGUF's")
+            self.assertTrue((d / "run-abyss-nemochonk-nano-q4_k_m.sh").exists())
+        self.assertEqual(got["args"], ["--glm-pack", str(pack), "--max-context", str(A.NEMOCHONK_CONTEXT),
+                                       "--prefill", "auto"])
+        self.assertEqual((got["model_name"], got["port"]), ("nemochonk-nano-95b-a7b", 8082))
+        self.assertEqual(got["sampling"], {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005})
+        self.assertEqual(got["env"], {"STRATA_GLM_RAM_GB": "60"})   # (a 121 GB box: 60, never the generic 87)
+        self.assertEqual(warns, [])
+        self.assertIn("Mistral 5 Ecosystem Open-Weight License", said)
+        self.assertIn("simplified chat template", said)
+
+    def test_one_file_at_the_top_level_keeps_its_template(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            flat, mdir, pack, got, warns, said = self.run_setup(d, "nemochonk-nano-ggml", None, 64.0)
+            name = self.P + "IQ2_M.gguf"
+            self.assertTrue((mdir / name).samefile(flat / name))
+            self.assertEqual((pack / "tokenizer" / "chat_template.jinja").read_text(), "the GGUF's")
+            self.assertFalse((pack / "tokenizer" / "chat_template.gguf.jinja").exists())
+        self.assertEqual(got["args"][2:4], ["--max-context", str(A.NEMOCHONK_CONTEXT)])
+        self.assertEqual(got["env"], {"STRATA_GLM_RAM_GB": "46"})
+        self.assertEqual(warns, [])
+        self.assertIn("Mistral 5 Ecosystem Open-Weight License", said)
+        self.assertNotIn("simplified chat template", said)
+
+    def test_the_default_quant_and_the_uncensored_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            _, _, _, got, _, _ = self.run_setup(Path(d), "nemochonk-nano-unc", None, 96.0)
+        self.assertEqual(got["model_name"], "nemochonk-nano-95b-a7b-uncensored")   # (abyss-nemochonk-nano-unc-iq2_xxs.json)
+
+    def test_a_longer_context_is_held_to_the_engines(self):
+        with tempfile.TemporaryDirectory() as d:
+            _, _, _, got, warns, _ = self.run_setup(Path(d), "nemochonk-nano-lms", None, 96.0, ("--context", "65536"))
+        self.assertEqual(got["args"][2:4], ["--max-context", str(A.NEMOCHONK_CONTEXT)])
+        self.assertEqual(len(warns), 1)
+        self.assertIn("the context the server was measured at", warns[0])
+        self.assertNotIn("DSA indexer", warns[0])
+
+    def test_small_pcs_are_warned(self):
+        gpu = dict(self.GPU, name="RTX 4080", vram_gb=16.0, arch="89")
+        with tempfile.TemporaryDirectory() as d:
+            _, _, _, got, warns, _ = self.run_setup(Path(d), "nemochonk-nano", "Q4_K_M", 32.0, gpu=gpu)
+        self.assertEqual(got["env"], {"STRATA_GLM_RAM_GB": "20"})
+        self.assertTrue(any("32 GB GPU only" in w for w in warns), warns)
+        self.assertTrue(any("read from the SSD" in w and "--quant IQ2_XXS" in w for w in warns), warns)
+
+    def test_nvidia_only(self):
+        for key in A.NEMOCHONK_KEYS:
+            argv = ["abyss_setup.py", "--model", key, "--backend", "hip"]
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(A.S, "say"), mock.patch.object(A.S, "step"), \
+                    mock.patch.object(A, "hip_engine", side_effect=AssertionError("no ROCm step")), \
+                    mock.patch.object(A.S, "fail", side_effect=SystemExit) as fail, self.assertRaises(SystemExit):
+                A.main()
+            self.assertIn("NemoChonk-Nano runs on NVIDIA GPUs only", fail.call_args.args[0])
+            self.assertNotIn("without the memory", fail.call_args.args[1])
+
+    def test_only_its_own_quants(self):
+        argv = ["abyss_setup.py", "--model", "nemochonk-nano-ggml", "--quant", "Q4_K_M"]
+        with mock.patch.object(sys, "argv", argv), self.assertRaises(SystemExit), \
+                mock.patch.object(A.argparse.ArgumentParser, "error", side_effect=SystemExit) as err:
+            A.main()
+        self.assertIn("IQ2_M", err.call_args.args[0])
+
+
 class Inkling2Small(unittest.TestCase):
     """--model inkling2small (peasantsmith's Inkling-2-Small IQ2_XXS-mix, 4 shards at the repo's top level, pinned to a
     commit): the entry, the pinned files (no file list asked for; the downloads at the commit), a plain mirror linked,
@@ -2550,6 +2765,89 @@ class Gemma4(unittest.TestCase):
         self.assertIn("Gemma 4 runs on NVIDIA GPUs only", fail.call_args.args[0])
 
 
+class MuseGlimmer(unittest.TestCase):
+    """--model muse-glimmer (unsloth's Muse-Glimmer-1.5-30B GGUFs, one file a quant at the repo's top level, pinned to a
+    commit): the entry, the pinned file of each quant (the dflash- drafter and mmproj files beside them never fetched),
+    the default UD-Q4_K_XL and --quant Q8_0 through a plain mirror, the config (the card's sampling), NVIDIA only."""
+    REV = "29b3d2c34632b7d5f2df1a915c00cba1657d00b2"
+
+    def test_the_entry(self):
+        m = A.MODELS["muse-glimmer"]
+        self.assertEqual((m["repo"], m["quant"], m["revision"], m["folder"], m["quants"]),
+                         ("unsloth/Muse-Glimmer-1.5-30B-GGUF", "UD-Q4_K_XL", self.REV, "", ("UD-Q4_K_XL", "Q8_0")))
+        self.assertEqual(m["files_by_quant"]["UD-Q4_K_XL"],
+                         (("Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf", 15686273120,
+                           "638bff03d01a73b9a6efb869f8044e629f42664e947d1fc41956cdc192d584fa"),))
+        self.assertEqual(m["files_by_quant"]["Q8_0"],
+                         (("Muse-Glimmer-1.5-30B-Q8_0.gguf", 29612982336,
+                           "3ecb6a111c87cd1ebf51898b2f5472d2d4faeb639ca9dfa058d34fac19a3e77f"),))
+        self.assertEqual(m["gb_by_quant"], {"UD-Q4_K_XL": 16, "Q8_0": 30})
+        self.assertEqual((m["model_name"], m["prefix"], m["pack_args"], m["sampling"]),
+                         ("muse-glimmer-1.5-30b", "muse-glimmer", [], {"temperature": 1.0, "top_p": 0.95, "top_k": 64}))
+        self.assertTrue(m["nvidia_only"])
+        self.assertEqual(A.hf_file(m["repo"], "x.gguf"),
+                         f"https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/resolve/{self.REV}/x.gguf")
+
+    def setup_run(self, argv, vram, ram, quant):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            data = d / "data"
+            flat = data / "models" / "unsloth" / "Muse-Glimmer-1.5-30B-GGUF"
+            flat.mkdir(parents=True)
+            name = f"Muse-Glimmer-1.5-30B-{quant}.gguf"
+            (flat / name).write_bytes(b"muse")
+            pack = flat / quant / "pack"
+            (pack / "tokenizer").mkdir(parents=True)
+            (pack / "native_experts.txt").write_text("x")
+            (pack / "tokenizer" / "chat_template.jinja").write_text("x")
+            gpu = {"index": 0, "name": "RTX 4090", "vram_gb": vram, "arch": "89", "count": 1}
+            tune = Namespace(gpu_tune=mock.Mock())
+            pats = [mock.patch.object(sys, "argv", ["abyss_setup.py", "--model", "muse-glimmer", "--data-dir", str(data),
+                                                    *argv]),
+                    mock.patch.object(A, "ROOT", d), mock.patch.dict(sys.modules, {"abyss": tune}),
+                    mock.patch.object(A.S, "gpu_info", return_value=gpu), mock.patch.object(A.S, "ram_gb", return_value=ram),
+                    mock.patch.object(A, "use_prebuilt", return_value=False), mock.patch.object(A, "build_engine"),
+                    mock.patch.object(A.S, "pip_install"), mock.patch.object(A.S, "llama_cpp_reasons", return_value=[]),
+                    mock.patch.object(A, "quant_files", side_effect=AssertionError("pinned: no file list")),
+                    mock.patch.object(A, "verified", return_value=True), mock.patch.object(A.S, "check_shards"),
+                    mock.patch.object(A.S, "download", side_effect=Hy4.no_fetch),
+                    mock.patch.object(A.S, "ask", side_effect=AssertionError("nothing to ask")),
+                    mock.patch.object(A.S, "run", side_effect=AssertionError("the pack is there")),
+                    mock.patch.object(A, "make_tools"), mock.patch.object(A.S, "step"), mock.patch.object(A.S, "say"),
+                    mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "warn")]
+            with contextlib.ExitStack() as st:
+                for pt in pats:
+                    st.enter_context(pt)
+                self.assertEqual(A.main(), 0)
+            self.assertTrue((flat / quant / name).samefile(flat / name))
+            got = json.loads((d / f"abyss-muse-glimmer-{quant.lower().removeprefix('ud-')}.json")
+                             .read_text(encoding="utf-8"))
+        self.assertEqual(got["args"][:2], ["--glm-pack", str(pack)])
+        self.assertEqual((got["model_name"], got["sampling"]),
+                         ("muse-glimmer-1.5-30b", {"temperature": 1.0, "top_p": 0.95, "top_k": 64}))
+        return got
+
+    def test_default(self):
+        got = self.setup_run([], 24.0, 64.0, "UD-Q4_K_XL")
+        self.assertNotIn("STRATA_GLM_RAM_GB", got.get("env") or {})   # (the engine's own cap)
+
+    def test_q8(self):
+        self.setup_run(["--quant", "Q8_0"], 32.0, 64.0, "Q8_0")
+
+    def test_unknown_quant(self):
+        with mock.patch.object(sys, "argv", ["abyss_setup.py", "--model", "muse-glimmer", "--quant", "NVFP4"]), \
+                mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+            A.main()
+
+    def test_nvidia_only(self):
+        argv = ["abyss_setup.py", "--model", "muse-glimmer", "--backend", "hip"]
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(A.S, "say"), mock.patch.object(A.S, "step"), \
+                mock.patch.object(A, "hip_engine", side_effect=AssertionError("no ROCm step")), \
+                mock.patch.object(A.S, "fail", side_effect=SystemExit) as fail, self.assertRaises(SystemExit):
+            A.main()
+        self.assertIn("Muse-Glimmer-1.5-30B runs on NVIDIA GPUs only", fail.call_args.args[0])
+
+
 class Qwen4Vision(unittest.TestCase):
     """Qwen4-35B-A3B's images: unsloth's mmproj-BF16.gguf pinned (the commit abyss-vision was checked against), set up
     through vision_ink_step with prep qwen3vl_merger, kept once in unsloth's folder for every Qwen4 key."""
@@ -2586,6 +2884,239 @@ class Qwen4Vision(unittest.TestCase):
                                     "252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c/mmproj-BF16.gguf"])
             self.assertEqual(v["prep"], "qwen3vl_merger")
             self.assertEqual(v["mmproj"], str(d / "data" / "models" / "unsloth" / "Qwen4-35B-A3B-GGUF" / "mmproj-BF16.gguf"))
+
+
+class TierAVision(unittest.TestCase):
+    """v1.3.277: images on models that reuse an encoder Abyss has.  Qwen3.8-27B-Uncensored-Cyber and Ternary Bonsai
+    take their repos' BF16 mmproj with strata-vision (Bonsai's vocabulary from a header copy: llama.cpp does not know
+    PTQ1_0 / Q2_0); Qwen3.8-Flash-Next, Qwen3.5-122B, Ornith-1.5-35B and Cyber-Tiel take a pinned qwen3vl_merger
+    mmproj with abyss-vision, as Qwen4 does; the abliterated Inkling 2 Mini the original's."""
+
+    def test_the_27b_files(self):
+        self.assertEqual(A.Q27CYBER_MMPROJ, ("mmproj-Qwen3.8-27B-Uncensored-Cyber-BF16.gguf", 931146272,
+                                             "560b365631576403a0a8be887ddeb0109309148cbc60785355da07d6dd17b4cb"))
+        self.assertEqual(A.REVISIONS["philbert440/Qwen3.8-27B-Uncensored-Cyber-GGUF"],
+                         "52bdd5ab4e9ba97ca8238436919764c093c51299")
+        b = A.MODELS["bonsai27b"]
+        self.assertEqual(b["mmproj"], ("Ternary-Bonsai-2.5-27B-mmproj-BF16.gguf", 931145856,
+                                       "e287342d92332fa3577ed1d42e921dac9370c08da58ba9337fa450f6cc76cfd7"))
+        self.assertEqual(b["mmproj_rev"], "28a7093cc25bc151cc2b284c5570f12ce343fdcf")
+        self.assertTrue(b["vision_vocab"] and not b.get("text_only"))
+        self.assertNotIn(b["repo"], A.REVISIONS)   # (the model's own files still from main)
+
+    def test_the_moe_files(self):
+        want = {"qwen38": ("unsloth/Qwen3.8-Flash-Next-GGUF", "f5d175de2cf7f720d45d6064019a81fcf056e986",
+                           "mmproj-BF16.gguf", 907542944),
+                "qwen35": ("unsloth/Qwen3.5-122B-A10B-GGUF", "51eab4d59d53f573fb9206cb3ce613f1d0aa392b",
+                           "mmproj-BF16.gguf", 912263904),
+                "ornith35": ("ornith-ai/Ornith-1.5-35B-A3B-GGUF", "12393612fd4f730ff5aadc23e9b8f9648aa49ceb",
+                             "mmproj-Ornith-1.5-35B-BF16.gguf", 902822240),
+                "cyber-tiel-35b": ("peculiar-ragdoll/Cyber-Tiel-Coder-35B-A3B-GGUF-MTP",
+                                   "04b28a94b55965c0124c87c4096e141017116338", "mmproj-BF16.gguf", 902822016),
+                "sensenova-loop-9b": ("sensenova/SenseNova-Loop-9B-GGUF", "921744aac9f0f2d4b55908b2e06def8056236867",
+                                      "mmproj-SenseNova-Loop-9B-F16.gguf", 918165984)}
+        self.assertEqual(set(A.QWEN35_MMPROJ), set(want))
+        for key, (repo, rev, fname, size) in want.items():
+            m = A.QWEN35_MMPROJ[key]
+            self.assertIn(key, A.MODELS)
+            self.assertNotIn(key, A.QWEN4_KEYS)
+            self.assertEqual((m["repo"], m["revision"], m["file"][0], m["file"][1]), (repo, rev, fname, size))
+            self.assertEqual(len(m["file"][2]), 64)
+        self.assertEqual(A.QWEN35_MMPROJ["cyber-tiel-35b"]["revision"], A.MODELS["cyber-tiel-35b"]["revision"])
+
+    def test_a_moe_model_names_abyss_vision_with_its_pin(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            exe = d / "build" / "abyss"
+            exe.parent.mkdir()
+            exe.write_text("")
+            exe.with_name("abyss-vision").write_text("")
+            for key in A.QWEN35_MMPROJ:
+                cfg = d / f"abyss-{key}.json"
+                cfg.write_text(json.dumps({"exe": str(exe)}), encoding="utf-8")
+                urls = []
+
+                def fetch(url, dst, name):
+                    urls.append(url)
+                    Path(dst).write_bytes(b"\0" * 16)
+                pin = A.QWEN35_MMPROJ[key]
+                pin = {**pin, "file": (pin["file"][0], 16, "0" * 64)}
+                a = Namespace(no_vision=False, yes=True, download_model=True)
+                with mock.patch.object(A.S, "download", side_effect=fetch), \
+                        mock.patch.object(A, "verified", return_value=True), mock.patch.object(A.S, "step"), \
+                        mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "say"), \
+                        mock.patch.object(A.S, "fail", side_effect=SystemExit):
+                    A.vision_ink_step(a, d / "data", d / "q.gguf", cfg, [{"index": 0}], "cuda", pin, "qwen3vl_merger")
+                v = json.loads(cfg.read_text(encoding="utf-8"))["vision"]
+                self.assertEqual(urls, [f"https://huggingface.co/{pin['repo']}/resolve/{pin['revision']}/{pin['file'][0]}"])
+                self.assertEqual((v["exe"], v["prep"], v["gpu"]), (str(exe.with_name("abyss-vision")), "qwen3vl_merger", True))
+                self.assertEqual(v["mmproj"], str(d / "data" / "models" / pin["repo"] / pin["file"][0]))
+
+    def test_the_setup_asks_for_images(self):
+        # (the images step runs for every tier-A key: the main flow's branches)
+        src = Path(A.__file__).read_text(encoding="utf-8")
+        self.assertIn("if a.model in QWEN35_MMPROJ:", src)
+        self.assertIn('if a.model == "bonsai27b":', src)
+        for key in ("qwen38-27b-cyber", "bonsai27b"):
+            self.assertIn("mmproj", A.MODELS[key])
+        self.assertIn("qwen38-27b-cyber", A.ORCA27)
+
+    def test_bonsai_mmproj_is_fetched_at_its_commit(self):
+        body = b"m" * 100
+        known = ("mmproj-b.gguf", 100, hashlib.sha256(body).hexdigest())
+        a = Namespace(download_model=True, yes=True)
+
+        def fetch(url, dst, what=None):
+            Path(dst).write_bytes(body)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(A.S, "say"), mock.patch.object(A.S, "ok"), \
+                mock.patch.object(A.S, "download", side_effect=fetch) as dl:
+            mdir = Path(d) / "prism-ml" / "Ternary-Bonsai-2.5-27B-GGUF" / "PTQ1_0"
+            mdir.mkdir(parents=True)
+            A.side_file(a, "prism-ml/Ternary-Bonsai-2.5-27B-GGUF", known[0], mdir, "encoder", known,
+                        A.BONSAI27_MMPROJ_REV)
+        self.assertEqual(dl.call_args[0][0], "https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF/resolve/"
+                                             f"{A.BONSAI27_MMPROJ_REV}/mmproj-b.gguf")
+
+    def test_vocab_gguf_keeps_the_header_without_tensors(self):
+        import gguf_reader
+        import gguf_writer
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            w = gguf_writer.GGUFWriter()
+            w.add("general.architecture", "qwen35")
+            w.add("tokenizer.ggml.tokens", ["a", "b", "<|image_pad|>"])
+            w.add("tokenizer.ggml.token_type", [1, 1, 3])
+            w.add("qwen35.block_count", 64)
+            w.add("qwen35.rope.dimension_sections", [11, 11, 10, 0])
+            w.add_f32("token_embd.weight", np.ones((3, 4), np.float32))
+            src = w.write(Path(d) / "m.gguf")
+            dst = A.vocab_gguf(Path(src))
+            self.assertEqual(dst, Path(d) / "m-vocab.gguf")
+            g, h = gguf_reader.GGUFFile(src), gguf_reader.GGUFFile(dst)
+            self.assertEqual(h.metadata, g.metadata)
+            self.assertEqual((len(g.tensors), len(h.tensors)), (1, 0))
+            self.assertLess(dst.stat().st_size, Path(src).stat().st_size)
+            t = dst.stat().st_mtime_ns
+            self.assertEqual(A.vocab_gguf(Path(src)), dst)   # (not written again while the source is older)
+            self.assertEqual(dst.stat().st_mtime_ns, t)
+
+
+class TierCVision(unittest.TestCase):
+    """v1.3.277: images on DeepSeek V4.1 (every V4.1 key) and Hy4-flash through strata-vision, SenseNova-Loop-9B through
+    abyss-vision."""
+
+    @staticmethod
+    def gguf(path: Path, kv: list) -> None:
+        def s_(v):
+            b = v.encode()
+            return len(b).to_bytes(8, "little") + b
+        out = []
+        for k, v in kv:
+            if isinstance(v, str):
+                out.append(s_(k) + (8).to_bytes(4, "little") + s_(v))
+            elif isinstance(v, list):
+                out.append(s_(k) + (9).to_bytes(4, "little") + (8).to_bytes(4, "little") +
+                           len(v).to_bytes(8, "little") + b"".join(s_(x) for x in v))
+            else:
+                out.append(s_(k) + (4).to_bytes(4, "little") + int(v).to_bytes(4, "little"))
+        hdr = (0x46554747).to_bytes(4, "little") + (3).to_bytes(4, "little") + (7).to_bytes(8, "little") + \
+            len(out).to_bytes(8, "little")
+        path.write_bytes(hdr + b"".join(out) + b"\0" * 64)   # (tensor infos / data: not read)
+
+    def test_the_pins(self):
+        self.assertEqual(A.DS41_MMPROJ["1017"]["repo"], "unsloth/DeepSeek-V4.1-Flash-1017-GGUF")
+        self.assertEqual(A.DS41_MMPROJ["1214"]["repo"], "unsloth/DeepSeek-V4.1-Flash-1214-GGUF")
+        # (1214's at the commit its GGUFs are pinned to; a retrained tower: not 1017's file)
+        self.assertEqual(A.DS41_MMPROJ["1214"]["revision"], A.MODELS["v41-1214-ud"]["revision"])
+        self.assertNotEqual(A.DS41_MMPROJ["1017"]["file"][2], A.DS41_MMPROJ["1214"]["file"][2])
+        self.assertEqual(A.HY4_MMPROJ["file"][:2], ("mmproj-Hy4-flash-bf16.gguf", 1044397440))
+        for pin in (*A.DS41_MMPROJ.values(), A.HY4_MMPROJ):
+            self.assertEqual(len(pin["revision"]), 40)
+            self.assertEqual(len(pin["file"][2]), 64)
+
+    def test_vision_vocab_keeps_the_tokenizer_under_a_known_arch(self):
+        import gguf_reader
+        with tempfile.TemporaryDirectory() as t:
+            src = Path(t) / "m-00001-of-00002.gguf"
+            self.gguf(src, [("general.architecture", "deepseek41"), ("deepseek41.block_count", 43),
+                            ("tokenizer.ggml.model", "gpt2"), ("tokenizer.ggml.pre", "joyai-llm"),
+                            ("tokenizer.ggml.tokens", ["a", "b", "<|x|>"]), ("tokenizer.ggml.bos_token_id", 0)])
+            for which, arch, width in (("dsv41", "llama", 5120), ("hy4", "qwen2vl", 3072)):
+                dst = A.vision_vocab_gguf(src, which, Path(t) / f"{which}.gguf")
+                g = gguf_reader.GGUFFile(str(dst))
+                md = g.metadata
+                self.assertEqual(md["general.architecture"], arch)
+                self.assertEqual(md[f"{arch}.embedding_length"], width)
+                self.assertEqual(md["tokenizer.ggml.pre"], "default")
+                self.assertEqual(md["tokenizer.ggml.tokens"], ["a", "b", "<|x|>"])
+                self.assertEqual(md["tokenizer.ggml.bos_token_id"], 0)
+                self.assertNotIn("deepseek41.block_count", md)
+                self.assertEqual(len(g.tensors), 0)
+            self.assertEqual(gguf_reader.GGUFFile(str(Path(t) / "hy4.gguf")).metadata["qwen2vl.rope.dimension_sections"],
+                             [12, 10, 10, 0])
+
+    def run_step(self, d: Path, key: str, pin: dict, which: str, extra=None, bias=True, gpus=({"index": 0},),
+                 backend="cuda"):
+        import abyss as M
+        cfg = d / f"abyss-{key}.json"
+        cfg.write_text(json.dumps({"exe": "x"}), encoding="utf-8")
+        pack = d / "pack"
+        pack.mkdir(exist_ok=True)
+        if bias:
+            (pack / "exp_probs_b_vl.f32").write_bytes(b"\0" * 4)
+        src = d / "m.gguf"
+        self.gguf(src, [("general.architecture", "deepseek41"), ("tokenizer.ggml.model", "gpt2")])
+        vexe = d / "strata-vision"
+        vexe.write_text("")
+        urls = []
+
+        def fetch(url, dst, name):
+            urls.append(url)
+            Path(dst).write_bytes(b"\0" * 16)
+        pin = {**pin, "file": (pin["file"][0], 16, "0" * 64)}
+        a = Namespace(no_vision=False, yes=True, download_model=True, nvcc=None, arch=None, _prebuilt=False)
+        with mock.patch.object(A.S, "download", side_effect=fetch), mock.patch.object(A, "verified", return_value=True), \
+                mock.patch.object(A.S, "step"), mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "say"), \
+                mock.patch.object(A.S, "fail", side_effect=SystemExit), mock.patch.object(M, "VEXE", vexe), \
+                mock.patch.object(M, "read_json", return_value={"src": "h", "archs": ["120a"]}), \
+                mock.patch.object(A.S, "source_hash", return_value="h"), \
+                mock.patch.object(A, "cuda_archs", return_value="120a"), \
+                mock.patch.object(M, "compile_vision") as comp:
+            A.vision_sv_step(a, d / "data", src, pack, cfg, list(gpus), backend, pin, which, "T", extra)
+        comp.assert_not_called()
+        return json.loads(cfg.read_text(encoding="utf-8")).get("vision"), urls, pin
+
+    def test_dsv41_names_strata_vision_its_pin_and_a_vocab(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            v, urls, pin = self.run_step(d, "v41-1214", A.DS41_MMPROJ["1214"], "dsv41", {"no_flash_attn": True})
+            self.assertEqual(urls, [f"https://huggingface.co/{pin['repo']}/resolve/{pin['revision']}/{pin['file'][0]}"])
+            self.assertEqual(v, {"exe": str(d / "strata-vision"), "mmproj": str(d / "data" / "models" / pin["repo"] /
+                                                                              pin["file"][0]),
+                                 "model": str(d / "pack" / "vision-vocab.gguf"), "gpu": True, "no_flash_attn": True})
+            self.assertTrue((d / "pack" / "vision-vocab.gguf").exists())
+
+    def test_dsv41_without_the_router_bias_stays_text_only(self):
+        with tempfile.TemporaryDirectory() as t:
+            v, urls, _ = self.run_step(Path(t), "v41", A.DS41_MMPROJ["1017"], "dsv41", bias=False)
+            self.assertIsNone(v)
+            self.assertEqual(urls, [])
+
+    def test_hy4_and_the_skips(self):
+        with tempfile.TemporaryDirectory() as t:
+            v, _, _ = self.run_step(Path(t), "hy4", A.HY4_MMPROJ, "hy4")
+            self.assertEqual((v["gpu"], "no_flash_attn" in v), (True, False))
+        for kw in ({"backend": "hip"}, {"gpus": ({"index": 0}, {"index": 1})}):
+            with tempfile.TemporaryDirectory() as t:
+                self.assertIsNone(self.run_step(Path(t), "hy4", A.HY4_MMPROJ, "hy4", **kw)[0])
+
+    def test_the_setup_asks_for_images(self):
+        src = Path(A.__file__).read_text(encoding="utf-8")
+        self.assertIn("if a.model in V41_KEYS:   # (strata-vision", src)
+        self.assertIn('DS41_MMPROJ["1017" if a.model == "v41" else "1214"]', src)
+        self.assertIn('if a.model == "hy4":   # (strata-vision', src)
+        self.assertIn("sensenova-loop-9b", A.QWEN35_MMPROJ)
+        self.assertIn("dsv41v_patch.py", (Path(A.__file__).parent.parent / "abyss.py").read_text(encoding="utf-8"))
 
 
 class InklingMiniVision(unittest.TestCase):
@@ -2717,6 +3248,7 @@ class VramTierEnv(unittest.TestCase):
 
     def test_cuda_only(self):
         self.assertEqual(A.vram_tier_env("glm", "hip", 16, 96), {})
+        self.assertEqual(A.vram_tier_env("hydra", "cuda", 16, 96), {"STRATA_GLM_WINDOW": "2"})
         self.assertEqual(A.vram_tier_env("v41", "cuda", 0, 96), {})
 
 

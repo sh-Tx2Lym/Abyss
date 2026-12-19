@@ -140,7 +140,7 @@ struct V41Engram {
     HANDLE h[2] = {INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE};   // the tables' files, overlapped
 #else
     int fd[2] = {-1, -1};
-    // STRATA_DS41_ENGRAM_DIRECT=1 (A-39): the rows read with O_DIRECT (fdd) - none of the ~200 GB tables' pages go
+    // STRATA_DS41_ENGRAM_DIRECT=1: the rows read with O_DIRECT (fdd) - none of the ~200 GB tables' pages go
     // through the page cache, whose state (what earlier prompts left there) made a 66K prompt's row reads swing 10x
     int fdd[2] = {-1, -1};
 #endif

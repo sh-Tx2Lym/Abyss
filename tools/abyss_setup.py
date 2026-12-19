@@ -5,14 +5,17 @@
     ./setup-deepseek.sh --quant UD-IQ3_XXS   another quant of unsloth/DeepSeek-V4-Flash-0731-GGUF
     ./setup-deepseek.sh --quant 32G96G       zephel01's V4 0731 GGUFs: 16G64G, 32G64G or 32G96G (the PC size)
     ./setup-deepseek.sh --model v41          DeepSeek V4.1 Flash 1017: zephel01's LDLQ GGUF for a 32 GB GPU + 96 GB RAM
-                                             (--quant 132G, the default: speed; --quant 139G: quality)
+                                             (--quant 132G, the default: speed; --quant 139G: quality); every V4.1 key
+                                             below reads images too (NVIDIA, one GPU: unsloth's mmproj, asked)
     ./setup-deepseek.sh --model v41-1214     DeepSeek V4.1 Flash 1214: zephel01's LDLQ GGUF made from DeepSeek's weights
                                              (--quant 132G, the default: speed; --quant 139G: quality; --dspark; BETA)
     ./setup-deepseek.sh --model v41-1214-gsq DeepSeek V4.1 Flash 1214: AtomicChat's GSQ-RCO IQ1_M (231 GB, 121 GB without the
                                              Engram table read from the SSD; --quant IQ2_XXS / IQ2_XS / Q2_K-Fast;
                                              --dspark: Lucebox's 1214 DSpark drafter, BETA)
     ./setup-deepseek.sh --model v41-1214-ud  DeepSeek V4.1 Flash 1214: unsloth's UD-IQ1_M (250 GB, 140 GB without the Engram
-                                             table; --quant UD-IQ1_S / UD-IQ2_XXS; --dspark as above, BETA)
+                                             table; --quant UD-IQ1_S / UD-IQ2_XXS; --dspark as above, BETA;
+                                             --quant list: every set of the repo, --quant <one of them> sets it
+                                             up after a check of its tensor types from the headers - unverified)
     ./setup-deepseek.sh --model v41-1214-abl DeepSeek V4.1 Flash 1214 abliterated: orcarouter's Mix-128G (225 GB, 114 GB
                                              without the Engram table; gated - accept the terms first; --dspark, BETA)
     ./setup-deepseek.sh --model v41-1214-atomic  DeepSeek V4.1 Flash 1214: AtomicChat's Atomic-IQ2_XXS (214 GB, 149 GB
@@ -42,7 +45,7 @@
                                              for a 12-32 GB GPU + 32 GB RAM (--quant UD-IQ3_XXS: the 11.7 GB file for an
                                              8-16 GB GPU; images too: ggml-org's mmproj, asked)
     ./setup-deepseek.sh --model inkling2mini-abl  the same model abliterated, orcarouter's Mix-16G (--quant Mix-12G: the
-                                             11.6 GB file) for a 12-24 GB GPU + 32 GB RAM (text only)
+                                             11.6 GB file) for a 12-24 GB GPU + 32 GB RAM; images too
     ./setup-deepseek.sh --model inkling2mini-3d  the same model fine-tuned for Three.js scenes (ccore's 3D-Coder), its
                                              Q4_K_M (--quant Q8_0: the 27.8 GB file); images too
     ./setup-deepseek.sh --model inkling2mini-gsq  the same model, ISTA-DASLab's GSQ-RCO IQ3_S (11.4 GB) for a 12-16 GB GPU;
@@ -74,8 +77,8 @@
     ./setup-deepseek.sh --model orcasaq2-cyber-unc  OrcaSAQ-2-Cyber-27B-Uncensored (orcarouter's Qwen3.8-27B, refusals
                                              removed by its maker): its one 15.7 GB file (text only)
     ./setup-deepseek.sh --model qwen38-27b-cyber  Qwen3.8-27B-Uncensored-Cyber (philbert440's, refusals removed by its
-                                             maker): its Q4_K_M (19.0 GB; --quant Q8_0: 28.6 GB) + its NextN file; text only
-    ./setup-deepseek.sh --model bonsai27b    Ternary Bonsai 2.5 27B (prism-ml, ternary Qwen3.8-27B, BETA): PTQ1_0 6.2 GB for an 8 GB+ GPU
+                                             maker): its Q4_K_M (19.0 GB; --quant Q8_0: 28.6 GB) + its NextN file; images too
+    ./setup-deepseek.sh --model bonsai27b    Ternary Bonsai 2.5 27B (prism-ml, ternary Qwen3.8-27B, BETA): PTQ1_0 6.2 GB for an 8 GB+ GPU; images too
     ./setup-deepseek.sh --model loyal6gb     Loyal 6GB (LoyalAI, ternary Qwen3.8-27B, BETA): its 6.2 GB file for an 8 GB+ GPU
     ./setup-deepseek.sh --model loyal6gb-chips  Loyal 6GB CHiPS-Abliterated (Kujirachan's, refusals reduced, BETA): the
                                              same-size 6.2 GB file (--quant Q8_0-edits: the edited tensors as Q8_0)
@@ -86,11 +89,30 @@
     ./setup-deepseek.sh --model mimo-9b-qsa  MiMo-V2.6-Distill-Qwen-9B QSA (zephel01's Q4_K_M with Qwen3.5-9B QSA's indexer) for an 11 GB+ GPU (128K: 12 GB)
     ./setup-deepseek.sh --model cyber-ornith-9b  Cyber-Ornith-1.5-9B-OBLITERATED (security work, refusals removed by its
                                              maker): mradermacher's i1-Q4_K_M (5.6 GB; --quant i1-Q6_K) for an 11 GB+ GPU
-    ./setup-deepseek.sh --model sensenova-loop-9b  SenseNova-Loop-9B (looped dense, guideboardlabs' Q4_K_M) for a 10 GB+ GPU
+    ./setup-deepseek.sh --model sensenova-loop-9b  SenseNova-Loop-9B (looped dense, guideboardlabs' Q4_K_M) for a 10 GB+ GPU;
+                                             images too (sensenova's mmproj, asked)
     ./setup-deepseek.sh --model qwen35       Qwen3.5-122B-A10B, zephel01's IQ3_XXS-B2 for a 16 GB GPU + 64 GB RAM
     ./setup-deepseek.sh --model qwen38       Qwen3.8-Flash-Next, zephel01's GGUFs: --quant 12G32G (12 GB GPU + 32 GB RAM),
                                              16G64G (the default) or 24G64G
     ./setup-deepseek.sh --model glm          GLM-5.3-Flash, zephel01's GGUFs: --quant 32G96G (the default) or 32G128G
+    ./setup-deepseek.sh --model hydra        Hydra-1-Flash (Perplexity's RL fine-tune of GLM-5.3-Flash), zephel01's IQ2_XXS 32G96G (beta)
+    ./setup-deepseek.sh --model nemochonk-nano  NemoChonk-Nano-95B-A7B-Preview (Mistral 5 Nano; BETA, NVIDIA only, text
+                                             only, a 32,768-token context in this version; Mistral 5 Ecosystem Open-Weight
+                                             License; tested: --model nemochonk-nano-ud below, -lms and -ggml --quant
+                                             MXFP4; the others load but are not fully measured): AtomicChat's
+                                             IQ2_XXS (28.9 GB, all in VRAM on a 32 GB GPU; --quant Q4_K_M: 59.1 GB,
+                                             a 24-32 GB GPU + 64 GB RAM)
+    ./setup-deepseek.sh --model nemochonk-nano-unc  the same uncensored by AtomicChat (refusals edited out by its maker):
+                                             its IQ2_XXS (28.9 GB; --quant Q4_K_M: 59.1 GB)
+    ./setup-deepseek.sh --model nemochonk-nano-ggml  the same, ggml-org's IQ2_M (37.0 GB, a 32 GB GPU + 32 GB RAM;
+                                             --quant MXFP4: 59.9 GB, BF16 + Mistral's own MXFP4 experts, the
+                                             reference file; a 32 GB GPU + 64 GB RAM; measured, decode ~117 tok/s)
+    ./setup-deepseek.sh --model nemochonk-nano-lms  the same, lmstudio-community's MXFP4_MOE (55.2 GB, the experts in
+                                             Mistral's own MXFP4, the rest Q8_0; a 24-32 GB GPU + 64 GB RAM;
+                                             measured, as fast as -ud)
+    ./setup-deepseek.sh --model nemochonk-nano-ud  the same, unsloth's UD-Q4_K_XL (53.4 GB, 2 shards: the experts in
+                                             Mistral's own MXFP4, the rest Q8_0; a 24-32 GB GPU + 64 GB RAM) - the
+                                             recommended, measured file
     ./setup-deepseek.sh --model memt-flash   MemT-1.0-Flash (MemTensor, DeepSeek V4 Flash 0731 with a native memory; BETA,
                                              NVIDIA only): zephel01's 9.3 GB overlay over the v4 --quant 32G96G (L97)
                                              shards, which it sets up too (kept when already there), for a 32 GB GPU +
@@ -98,7 +120,7 @@
     ./setup-deepseek.sh --model memt-nano    MemT-1.0-Nano (MemTensor, Qwen3.6-35B-A3B with a native memory; BETA, NVIDIA
                                              only): zephel01's Q4_K_M (22.1 GB) for an 8-32 GB GPU (the experts that do not fit
                                              go to RAM) + 32 GB RAM or more
-    ./setup-deepseek.sh --model hy4          Hy4-flash (Tencent, Engram n-gram table; BETA, NVIDIA only, text only):
+    ./setup-deepseek.sh --model hy4          Hy4-flash (Tencent, Engram n-gram table; BETA, NVIDIA only; images too):
                                              zephel01's 32G96G (92.9 GB, Q3_K / IQ2_XXS experts) for a 32 GB GPU + 96 GB RAM
     ./setup-deepseek.sh --model xing41       Xing4.1-Preview (XingChen-AGI, MLA + DSA indexer; BETA, NVIDIA only, text
                                              only): zephel01's 32G96G (~92 GB, IQ2_XS experts) for a 32 GB GPU + 96 GB RAM
@@ -113,6 +135,9 @@
     ./setup-deepseek.sh --model gemma4       Gemma 4 26B-A4B (Google; BETA, NVIDIA only, text only): unsloth's UD-Q4_K_XL
                                              (17.0 GB, default) for an 8-24 GB GPU (the experts that do not fit go to RAM)
                                              + 32 GB RAM or more; --quant Q8_0 (26.9 GB) or another UD quant of the repo
+    ./setup-deepseek.sh --model muse-glimmer Muse-Glimmer-1.5-30B (Meta, dense; BETA, NVIDIA only, text only): unsloth's
+                                             UD-Q4_K_XL (15.7 GB, default) for a 16-32 GB GPU (the FFN rows that do not
+                                             fit go to RAM) + 32 GB RAM or more; --quant Q8_0 (29.6 GB)
     ./setup-deepseek.sh --model ernie55      ERNIE-5.5-Flash-Preview (Baidu; BETA, NVIDIA only, text only): Xylolabs'
                                              IQ2_XXS (5 parts, 82.84 GB) for a 24-32 GB GPU + 64 GB RAM or more; the
                                              prompt is read a token at a time in this version (~20 tok/s)
@@ -158,6 +183,7 @@ import math
 import os
 import re
 import shutil
+import struct
 import sys
 import urllib.request
 from pathlib import Path
@@ -168,6 +194,7 @@ sys.path.insert(0, str(ROOT))
 import setup as S  # noqa: E402
 sys.path.insert(0, str(ROOT / "tools"))
 import prebuilt as P  # noqa: E402  the prebuilt CUDA engine (no toolkit / compiler needed)
+import hf_quants as H  # noqa: E402  every quant of a repo ("any_quant" entries): the file list, the headers' types
 
 REPO = "unsloth/DeepSeek-V4-Flash-0731-GGUF"
 # Qwen3.8-27B UD-Q4_K_XL, the whole file in VRAM: the GPU size (GB, as the card reports it) each context needs.  RTX 5090
@@ -213,6 +240,10 @@ ORCANANO_DFLASH = {"repo": ORCANANO_REPO, "rev": ORCANANO_REV, "gb": 2.4,
                             "1336ac755846f9be77abb9cca4de99f98bed05e98485cfa46affc4b789ab7f52"),
                    "note": ("orcarouter's DFlash 2 drafter for OrcaCyber-Nano proposes tokens beside the NextN block (the "
                             "answers are still the model's own): code +9% on an RTX 5090; ~2.4 GB of VRAM (--no-dflash: off)")}
+# philbert440's Qwen3.8-27B-Uncensored-Cyber's own image encoder (its repo's BF16 mmproj at the pinned commit: the same
+# tensors as unsloth's Qwen3.8-27B mmproj-BF16, checked 2026-12-19)
+Q27CYBER_MMPROJ = ("mmproj-Qwen3.8-27B-Uncensored-Cyber-BF16.gguf", 931146272,
+                   "560b365631576403a0a8be887ddeb0109309148cbc60785355da07d6dd17b4cb")
 ORCA27 = ("orcacyber-nano", "orcasaq2-cyber-unc", "qwen38-27b-cyber")   # (Qwen3.8-27B derivatives: its tables, steps 7-9 as its own)
 LING32_MMPROJ = "mmproj-Ling-3.2-air-f16.gguf"   # (bartowski's repo, top level: 0.87 GB, the vision tower + projector)
 # Inkling 2 Mini's image encoder: ggml-org's BF16 mmproj (the vision tower + projector, 0.64 GB), pinned to the commit
@@ -233,7 +264,31 @@ QWEN4_MMPROJ = {"repo": "unsloth/Qwen4-35B-A3B-GGUF", "revision": "252c8a4e6592f
 INK2M_KEYS = ("inkling2mini", "inkling2mini-abl", "inkling2mini-3d", "inkling2mini-gsq", "inkling2mini-unc",
               "inkling2mini-cyber", "inkling2mini-unbound", "inkling2mini-huihui", "inkling2mini-huihui-gsq",
               "inkling2mini-ora", "inkling2mini-jp", "inkling2mini-dsflash")
-INK2M_IMAGES = tuple(k for k in INK2M_KEYS if k != "inkling2mini-abl")
+INK2M_IMAGES = INK2M_KEYS   # (the abliterated one too: its repo has no mmproj, the original's reads its pictures)
+# the Qwen3.5 / 3.8 MoE models' image encoders (projector type qwen3vl_merger: Qwen4's tower and merger, the merger's
+# width the model's) for abyss-vision, each pinned to the commit checked (2026-12-19: abyss-vision vs llama.cpp's
+# mtmd and the float64 reference, tools/vision/qwen4v_ref.py), kept once in the repo's folder.  Ornith-1.5-35B-A3B's
+# and Cyber-Tiel-Coder's hold the same tensors; Qwen3.8-Flash-Next's is ISTA-DASLab's too (zephel01's repos have none)
+QWEN35_MMPROJ = {
+    "qwen38": {"repo": "unsloth/Qwen3.8-Flash-Next-GGUF", "revision": "f5d175de2cf7f720d45d6064019a81fcf056e986",
+               "file": ("mmproj-BF16.gguf", 907542944,
+                        "2e788f8c511d8093c7b43cb87b2fd7e14228340318057f8fb20c86df2efe2355")},
+    "qwen35": {"repo": "unsloth/Qwen3.5-122B-A10B-GGUF", "revision": "51eab4d59d53f573fb9206cb3ce613f1d0aa392b",
+               "file": ("mmproj-BF16.gguf", 912263904,
+                        "c4f22a6b5101ac85930029e0eec321bfaa4c0b16851f569759d3bac3fa31c744")},
+    "ornith35": {"repo": "ornith-ai/Ornith-1.5-35B-A3B-GGUF", "revision": "12393612fd4f730ff5aadc23e9b8f9648aa49ceb",
+                 "file": ("mmproj-Ornith-1.5-35B-BF16.gguf", 902822240,
+                          "1921a36a85aee56cd2abd27f46701802c9d85a33474792e600df6c3b282a135d")},
+    "cyber-tiel-35b": {"repo": "peculiar-ragdoll/Cyber-Tiel-Coder-35B-A3B-GGUF-MTP",
+                       "revision": "04b28a94b55965c0124c87c4096e141017116338",
+                       "file": ("mmproj-BF16.gguf", 902822016,
+                                "d9ce31026d1cb1f3f8d5152e2e2a014d9d2b302b6c93a7dc07bb0a0487f52837")},
+    # SenseNova-Loop-9B (v1.3.277): sensenova's own F16 mmproj (guideboardlabs' repo has none), the same qwen3vl_merger
+    # layout at the model's width (4096); checked against the float64 reference and through the server on the loop path
+    "sensenova-loop-9b": {"repo": "sensenova/SenseNova-Loop-9B-GGUF",
+                          "revision": "921744aac9f0f2d4b55908b2e06def8056236867",
+                          "file": ("mmproj-SenseNova-Loop-9B-F16.gguf", 918165984,
+                                   "1bb6afd085020f555b3dca73b6d2139f3a7b28455228b0f07285d0f0ebc61481")}}
 # Ternary Bonsai 2.5 27B (prism-ml, Apache-2.0; BETA): Qwen3.8-27B with ternary weights (one FP16 scale a 128) in a
 # blockwise Hadamard basis (prism.hadamard.* in the GGUF: the engine rotates the activations, prism_path.cu).  Two files
 # at the repo's top level: PTQ1_0 (6.23 GB, with the MTP block blk.64) and Q2_0 (7.67 GB, the same weights, no MTP).
@@ -244,6 +299,12 @@ INK2M_IMAGES = tuple(k for k in INK2M_KEYS if k != "inkling2mini-abl")
 BONSAI27_VRAM = {8192: 8.0, 32768: 9.5, 65536: 12.0, 131072: 16.0}
 BONSAI27_QUANTS = {"PTQ1_0": (6.23, True), "Q2_0": (7.67, True)}   # (Q2_0 has no draft block: the engine runs without)
 BONSAI27_FFN_GB = 3.7   # (64 layers x 3 x 5120 x 17408 trits at 28 bytes a 128)
+# its image encoder: the repo's BF16 mmproj (unquantized; the same tensors as unsloth's Qwen3.8-27B mmproj-BF16,
+# checked 2026-12-19), pinned to the repo's commit of that day (the model's own files are taken from main); strata-vision
+# reads the vocabulary from a copy of the GGUF's header (llama.cpp does not know the PTQ1_0 / Q2_0 types: vocab_gguf)
+BONSAI27_MMPROJ = ("Ternary-Bonsai-2.5-27B-mmproj-BF16.gguf", 931145856,
+                   "e287342d92332fa3577ed1d42e921dac9370c08da58ba9337fa450f6cc76cfd7")
+BONSAI27_MMPROJ_REV = "28a7093cc25bc151cc2b284c5570f12ce343fdcf"
 # Loyal 6GB (LoyalAI, Apache-2.0, a first checkpoint; BETA): Qwen3.8-27B with ternary weights in a blockwise Hadamard
 # basis as Ternary Bonsai, but in TQ1_0 blocks (setup rewrites them as PTQ1_0 once: tools/tq1_repack.py, lossless,
 # 6.16 -> 6.35 GB), sign_mode explicit-post (the signs after the transform), a plain Q3_K head and Q2_K embedding.  One
@@ -315,6 +376,13 @@ LING32_FOLDERS = ("IQ3_XXS", "IQ3_XS", "IQ3_M", "IQ4_XS", "IQ4_NL", "Q3_K_S", "Q
 # unsloth's Gemma 4 26B-A4B GGUFs at the commit the port was made with (c099eb4): quant -> (bytes, SHA-256), from Hugging
 # Face's file list of that commit; each one file at the repo's top level.  (Not offered: MXFP4_MOE - the engine's
 # expert kernels have no MXFP4 path checked on Gemma 4 - and BF16, two shards in a folder)
+# Meta's Muse-Glimmer-1.5-30B, unsloth's GGUFs at commit 29b3d2c: quant -> (bytes, SHA-256) from Hugging Face's file
+# list of that commit; one file each at the repo's top level.  (Not offered: BF16, NVFP4 - no NVFP4 path checked on this
+# model; the dflash- drafter and the mmproj files are beside them, not read)
+MUSE_FILES = {
+    "UD-Q4_K_XL": (15686273120, "638bff03d01a73b9a6efb869f8044e629f42664e947d1fc41956cdc192d584fa"),
+    "Q8_0": (29612982336, "3ecb6a111c87cd1ebf51898b2f5472d2d4faeb639ca9dfa058d34fac19a3e77f"),
+}
 GEMMA4_FILES = {
     "UD-Q4_K_XL": (17010980576, "ef728c8e0c337fd1067b947af006e38a9ef2419e56feced4fd29b4bf0636e30c"),
     "Q8_0": (26859861728, "5f7cbd0f4564e84342fc34321a09acb54b1a3da9215124e5bf444baa6dda152c"),
@@ -336,6 +404,87 @@ GEMMA4_FILES = {
     "UD-Q6_K_XL": (23295391456, "b01ee10a1423c17f9c4384f1fc569726b8782c5403557ff138ceb9468ca49d6b"),
     "UD-Q8_K_XL": (27636232928, "d4bf9791d727d7b88aeea89aba309c68086a4d51cf337047c4e51dde7e243058"),
 }
+
+# Mistral's NemoChonk-Nano-95B-A7B-Preview ("Mistral 5 Nano"; GGUF arch nemochonk, BETA).  One engine path for every
+# file below (src/core/nemochonk_fast_path.cu); what it does not do yet is in the constants here, so the setup follows
+# the engine with one edit each.
+# The context: the engine has the DSA indexer (the 8 attention layers' lightning indexer, which the model uses past
+# 2,048 tokens).  32,768 is the context the server was measured at (unsloth's UD-Q4_K_XL on an RTX 5090: needles at
+# 14K and 21.8K tokens found, tools, JSON schema), the default and the most setup writes; the engine itself was checked
+# with prompts to 64K (its needles pass there).  ONE number: raise it when a longer context is measured through the
+# server - the default context, the --context clamp, the help text's number and the tests read it
+NEMOCHONK_CONTEXT = 32768
+# the license every file here is under (the base model's; LICENSE.md in each repo), as step 1 says it
+NEMOCHONK_LICENSE = ("License: Mistral 5 Ecosystem Open-Weight License (LICENSE.md in the repo) - open for use and "
+                     "self-hosting; offering the model as a service to others (MaaS), or use by an organisation with "
+                     "more than $1B of yearly revenue, needs a commercial license from Mistral")
+# the experts' bytes in each file, in GB (tools/iq_pack.py's native_experts.txt total, 28 MoE layers x 512 experts):
+# what VRAM + the RAM tier hold between them; the rest of a file (~5-7 GB, served as stored) and the caches are VRAM's
+NEMOCHONK_EXPERTS_GB = {"IQ2_XXS": 23.5, "Q4_K_M": 55.7, "IQ2_M": 29.8, "MXFP4_MOE": 47.9, "MXFP4": 47.9,
+                        "UD-Q4_K_XL": 47.9}
+# the model's own chat template (Mistral's, tokenizer v15: tools, [THINK] reasoning, [MODEL_SETTINGS] reasoning_effort
+# low / high / max, high when absent - the one ggml-org's and lmstudio-community's files carry, 4,959 bytes).
+# AtomicChat's files carry a simplified one (787 bytes: system / user / assistant text only - no tools, no [THINK],
+# no images - reasoning_effort 'low' by default), which the server does not take for a Mistral template (no </s> stop,
+# no reasoning split, no calls; a second turn fails on its eos_token): setup puts this one in their packs and keeps
+# theirs beside it (template_step)
+NEMOCHONK_TEMPLATE = ROOT / "tools" / "fixtures" / "nemochonk_chat_template.jinja"
+# the files, pinned: (path in the repo, bytes, SHA-256) at each repo's commit of 2026-12-18 (Hugging Face's file list;
+# the SHA-256 also computed from the downloaded files).  AtomicChat renamed its two repos that day (..-Preview-GGUF ->
+# ..-GGUF; the old names redirect) and kept "Preview" in the folders and file names
+NEMOCHONK_FILES = {
+    "nemochonk-nano": {
+        "IQ2_XXS": (("NemoChonk-Nano-95B-A7B-Preview-IQ2_XXS/NemoChonk-Nano-95B-A7B-Preview-IQ2_XXS.gguf", 28946523744,
+                     "732e39afe86a93aadc70bb652716581f37943d619f45cb8ce36b851aeb47bd2d"),),
+        "Q4_K_M": (("NemoChonk-Nano-95B-A7B-Preview-Q4_K_M/NemoChonk-Nano-95B-A7B-Preview-Q4_K_M-00001-of-00002.gguf",
+                    32013085984, "3689ac1bfa0cc400892639db220d08e65f4c95b96ee8d0d87c735c058aa6ec3b"),
+                   ("NemoChonk-Nano-95B-A7B-Preview-Q4_K_M/NemoChonk-Nano-95B-A7B-Preview-Q4_K_M-00002-of-00002.gguf",
+                    27039804640, "4d2c313b970968882139a7ef0d8143dcbee70786821947946eb489b96a8b4299"))},
+    "nemochonk-nano-unc": {
+        "IQ2_XXS": (("NemoChonk-Nano-95B-A7B-Preview-Uncensored-IQ2_XXS/"
+                     "NemoChonk-Nano-95B-A7B-Preview-Uncensored-IQ2_XXS.gguf", 28946523744,
+                     "d1bcabf719aac75f2a6b6c5fe3a034ef9d1a925d4415ac73fd12ba594c8dd986"),),
+        "Q4_K_M": (("NemoChonk-Nano-95B-A7B-Preview-Uncensored-Q4_K_M/"
+                    "NemoChonk-Nano-95B-A7B-Preview-Uncensored-Q4_K_M-00001-of-00002.gguf", 32013086016,
+                    "8e4129ab2eb0d87583cdae291724da3ed44ed100a2796a61ac5d10df0d7d943e"),
+                   ("NemoChonk-Nano-95B-A7B-Preview-Uncensored-Q4_K_M/"
+                    "NemoChonk-Nano-95B-A7B-Preview-Uncensored-Q4_K_M-00002-of-00002.gguf", 27039804640,
+                    "3770077687c52850dbcb764efdb085e9973c826d29ce781f3a9c51280e9d08b1"))},
+    "nemochonk-nano-ggml": {
+        "IQ2_M": (("NemoChonk-Nano-95B-A7B-Preview-IQ2_M.gguf", 37037981248,
+                   "b5975acc173f6369ba9d2297e2716c54dc2081b31069f719de8e86eba7459a37"),),
+        "MXFP4": (("NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf", 59897383776,
+                   "52fdf74c8b99e85edf99ba063331668c2001119cc6b1c3d505ac723499928115"),)},
+    "nemochonk-nano-lms": {
+        "MXFP4_MOE": (("NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE-00001-of-00002.gguf", 39453921216,
+                       "564e768f1240b52ad3583981a81d21eb7f2cfb89baeb01457e471941b622436b"),
+                      ("NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE-00002-of-00002.gguf", 15728618464,
+                       "a2079b76a0ed75eff702ccd087ff4d628caae7e82d11099c2ca0e32a46e9fbdd"))},
+    "nemochonk-nano-ud": {
+        "UD-Q4_K_XL": (("UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf", 49524185280,
+                        "acaa1922b5c5ec587179a7781ae1d144a985b7929406e9a21c4d59dc0a594c8d"),
+                       ("UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf", 3858659584,
+                        "c874ab8b2eac25887ac94889ef1bf966f91945e35f107f020d1f1b84b94ff5c4"))},
+}
+
+
+def nemochonk_entry(key: str, repo: str, revision: str, quant: str, title: str, model_name: str, **more) -> dict:
+    """One NemoChonk-Nano entry of MODELS: a repo's pinned files (NEMOCHONK_FILES[key], a quant each), and what every
+    file of the model shares - the context the engine takes, the model card's sampling (temperature 1.0, top_p 1.0,
+    min_p 0.005: the server's sampled path takes min_p), no pack flags (tools/iq_pack.py reads the arch), NVIDIA only,
+    one GPU."""
+    files = NEMOCHONK_FILES[key]
+    return {"repo": repo, "revision": revision, "quant": quant, "quants": tuple(files), "files_by_quant": files,
+            "folder": "", "model_name": model_name, "prefix": key, "title": title, "env": {},
+            "gb": math.ceil(sum(f[1] for f in files[quant]) / 1e9),
+            "gb_by_quant": {q: math.ceil(sum(f[1] for f in fs) / 1e9) for q, fs in files.items()},
+            "pack_args": [], "context": NEMOCHONK_CONTEXT,
+            "sampling": {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005},
+            "nvidia_only": True,
+            "nvidia_why": "NemoChonk-Nano runs on NVIDIA GPUs only in this version (CUDA; it has not run on an AMD "
+                          "GPU)",
+            "one_gpu_why": "the engine has no layer split for NemoChonk", **more}
+
 
 MODELS = {
     "v4": {"repo": REPO, "quant": "UD-Q2_K_XL", "quants": None, "model_name": "deepseek-v4-flash", "prefix": "dsv4",
@@ -482,6 +631,9 @@ MODELS = {
     "v41-1214-ud": {"repo": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF", "quant": "UD-IQ1_M",
                     "quants": ("UD-IQ1_M", "UD-IQ1_S", "UD-IQ2_XXS"),
                     "revision": "d84dcdef7b153330554f89c54070152486b12b8f",
+                    # (every other set of the repo at that commit by --quant too, its types checked from the headers
+                    # before the download - tools/hf_quants.py; --quant list names them: unverified, beta)
+                    "any_quant": "deepseek41",
                     "files_by_quant": {
         "UD-IQ1_S": (
             ("UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00001-of-00005.gguf", 5782365,
@@ -1088,8 +1240,8 @@ MODELS = {
                            "small_gpu": DENSE27_SMALL, "gpu_min": 8},
     # philbert440's Qwen3.8-27B-Uncensored-Cyber (Apache-2.0; v3 of 2026-12-01): Qwen3.8-27B with refusals removed by its
     # maker and a security fine-tune, one file a quant at the repo's top level, pinned to the commit checked.  Its NextN
-    # block is a separate file of the repo (mtp-*-Q4_0, 1.68 GB, v1.3.244), set up beside the GGUF; the mmproj is not set up
-    # (text only).  Qwen3.8-27B's tables, the files' sizes for the shift (2026-12-03, RTX 5090, 32K, 512 tokens greedy,
+    # block is a separate file of the repo (mtp-*-Q4_0, 1.68 GB, v1.3.244), set up beside the GGUF; images with its own
+    # mmproj (Q27CYBER_MMPROJ, v1.3.277).  Qwen3.8-27B's tables, the files' sizes for the shift (2026-12-03, RTX 5090, 32K, 512 tokens greedy,
     # decode code / Japanese: Q4_K_M 73.3 / 71.9 tok/s, with the NextN block 102.8 / 116.0 (71-74% accepted, the same
     # output), 23.8 GB; Q8_0 55.6 / 56.5 -> 79.2 / 93.1, 30.1 GB).  It thinks long: on the 30-question cyber set 5 answers
     # ran to 8K tokens
@@ -1108,16 +1260,17 @@ MODELS = {
                          "pack_args": [], "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 20},
                          "mtp_file": ("mtp-Qwen3.8-27B-Uncensored-Cyber-Q4_0.gguf", 1680272000,
                                       "1bba9e0d2df8dc5e90a5bfdb4b6b4af903ad352a03d4d0295d50de8879dbb56c"),
-                         "text_only": True, "dflash27": None,
+                         "mmproj": Q27CYBER_MMPROJ, "dflash27": None,
                          "vram_ctx": DENSE27_VRAM, "ffn_gb": DENSE27_FFN_GB, "ram_min": DENSE27_RAM_GB,
                          "small_gpu": DENSE27_SMALL, "gpu_min": 8},
-    # Ternary Bonsai 2.5 27B (prism-ml; BETA): a dense qwen35 like qwen38-27b (BONSAI27_VRAM above); text only (no
-    # image projector in the repo); the card's sampling.  An 8 GB GPU keeps a part of the FFN on the CPU lane
+    # Ternary Bonsai 2.5 27B (prism-ml; BETA): a dense qwen35 like qwen38-27b (BONSAI27_VRAM above); images with the
+    # repo's mmproj (BONSAI27_MMPROJ, v1.3.277); the card's sampling.  An 8 GB GPU keeps a part of the FFN on the CPU lane
     "bonsai27b": {"repo": "prism-ml/Ternary-Bonsai-2.5-27B-GGUF", "quant": "PTQ1_0", "quants": tuple(BONSAI27_QUANTS),
                   "quant_gb": BONSAI27_QUANTS, "picks": ("PTQ1_0",), "folder": "",
                   "prefix_tmpl": "Ternary-Bonsai-2.5-27B-{q}", "model_name": "ternary-bonsai-2.5-27b",
                   "prefix": "bonsai27b", "title": "Ternary Bonsai 2.5 27B", "env": {}, "gb": 7, "pack_args": [],
                   "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 20},
+                  "mmproj": BONSAI27_MMPROJ, "mmproj_rev": BONSAI27_MMPROJ_REV, "vision_vocab": True,
                   "vram_ctx": BONSAI27_VRAM, "ffn_gb": BONSAI27_FFN_GB, "ram_min": 16, "gpu_min": 8},
     # Loyal 6GB (LoyalAI; BETA): a dense qwen35 like bonsai27b (LOYAL6_* above); text only (no image projector in the
     # repo); the card's sampling (its presence penalty 1.5 for tool conversations is left to the request).  The TQ1_0 file
@@ -1244,8 +1397,8 @@ MODELS = {
     # most for Japanese, IQ2_XXS on the rest, 2 shards at the repo's top level (the imatrix file beside them is not
     # needed to run: quant_files skips it).  The pack as the model card's command (no --compat-bf16).  NVIDIA only: the
     # HIP build compiles the Hy4 path (an F32 prompt attention in place of the tensor-core one, the router on
-    # gb::router_f32) but it has never run on an AMD GPU; one GPU (the engine refuses a layer split for Hy4); text only
-    # (the vision encoder and the DFly2 drafter are not in the file; the engine has no Hy4 drafter yet).  RTX 5090
+    # gb::router_f32) but it has never run on an AMD GPU; one GPU (the engine refuses a layer split for Hy4); images
+    # with AngelSlim's mmproj (HY4_MMPROJ, v1.3.277); no drafter (the DFly2 drafter is not in the file).  RTX 5090
     # (Gen4 x4), RAM tier 60 GB, iGPU off, mix459 + 512, median of 3: decode 52.2 tok/s (v1.3.199, the model card).
     # The RAM tier as V4.1's (the Engram rows keep the page cache full: RAM - 34 GB, 60 on 94); sampling the card's
     "hy4": {"repo": "zephel01/Hy4-flash-32G96G-GGUF", "quant": "32G96G", "quants": ("32G96G",), "folder": "",
@@ -1340,6 +1493,26 @@ MODELS = {
                "nvidia_only": True,
                "nvidia_why": "Gemma 4 runs on NVIDIA GPUs only in this version (CUDA; it has not run on an AMD GPU)",
                "one_gpu_why": "the engine has no layer split for Gemma 4"},
+    # Meta's Muse-Glimmer-1.5-30B (Apache-2.0; BETA): GGUF arch muse-glimmer - dense 28B, 52 layers: 39 sliding-window
+    # (2,048, RoPE) and 13 full-attention ones (no RoPE), GQA 32 / 2 with q / k norms, a sigmoid output gate per
+    # channel, sandwich norms, a normed embedding, a logit scale and softcap (the engine's laguna layers, dense).
+    # unsloth's GGUFs pinned to commit 29b3d2c (MUSE_FILES): UD-Q4_K_XL (default, 15.7 GB) or Q8_0 (29.6 GB).  The FFN
+    # rows that do not fit the GPU go to RAM.  NVIDIA only (the path is CUDA's; never run on an AMD GPU); one GPU; text
+    # only (the repo's mmproj is not read); the repo's DFlash-2 drafter opt-in (STRATA_MUSE_DFLASH, not downloaded
+    # here).  The card's sampling (temperature
+    # 1.0, top_p 0.95, top_k 64); reasoning_effort xhigh unless the request asks for another (its template's default)
+    "muse-glimmer": {"repo": "unsloth/Muse-Glimmer-1.5-30B-GGUF", "quant": "UD-Q4_K_XL", "quants": tuple(MUSE_FILES),
+                     "revision": "29b3d2c34632b7d5f2df1a915c00cba1657d00b2",
+                     "files_by_quant": {q: (("Muse-Glimmer-1.5-30B-%s.gguf" % q, n, h),) for q, (n, h) in
+                                        MUSE_FILES.items()},
+                     "gb_by_quant": {q: math.ceil(n / 1e9) for q, (n, h) in MUSE_FILES.items()},
+                     "folder": "", "prefix_tmpl": "Muse-Glimmer-1.5-30B-{q}.", "model_name": "muse-glimmer-1.5-30b",
+                     "prefix": "muse-glimmer", "title": "Muse-Glimmer-1.5-30B", "env": {}, "gb": 16, "pack_args": [],
+                     "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 64},
+                     "nvidia_only": True,
+                     "nvidia_why": "Muse-Glimmer-1.5-30B runs on NVIDIA GPUs only in this version (CUDA; it has not run "
+                                   "on an AMD GPU)",
+                     "one_gpu_why": "the engine has no layer split for Muse-Glimmer"},
     # Baidu's ERNIE-5.5-Flash-Preview (Apache-2.0; BETA): Xylolabs' GGUFs for llama.cpp PR #31925, arch ernie5_5 - HCA
     # layers with VHA and a gate, 6 MLA + DSA layers, a latent MoE (512 experts top-10, two routers), SiTU, MultiMax on
     # the logits.  Xylolabs' IQ2_XXS (IQ2_XXS gate / up, IQ2_XS down; 5 parts at the repo's top level, 82.84 GB; the
@@ -1381,6 +1554,61 @@ MODELS = {
                            "prefix_file": "GLM-5.3-Flash-S1-", "gb": 94, "vram": 32, "ram": 96},
                 "32G128G": {"repo": "zephel01/GLM-5.3-Flash-IQ3_XXS-32G128G-GGUF", "folder": "Q120d",
                             "prefix_file": "GLM-5.3-Flash-Q120d-", "gb": 128, "vram": 32, "ram": 128}}},
+    # Perplexity's Hydra-1-Flash (a multi-agent RL fine-tune of GLM-5.3-Flash, MIT): zephel01's GGUF made from the FP8
+    # release (GPTQ, own calibration). Same engine path as "glm" (glm5-next); 2026-12-18, RTX 5090, RAM tier 60:
+    # 8K prompt 1,104 tok/s, decode 51.9 tok/s; review set100 79% (GLM-5.3 32G96G 77%), LegalBench 166/200 (165)
+    "hydra": {"quant": "32G96G", "quants": ("32G96G",), "model_name": "hydra-1-flash", "prefix": "hydra",
+              "title": "Hydra-1-Flash", "env": {}, "sampling": {"temperature": 1.0, "top_p": 0.95},
+              "variants": {
+                  "32G96G": {"repo": "zephel01/Hydra-1-Flash-IQ2_XXS-32G96G-GGUF", "folder": "IQ2_XXS",
+                             "prefix_file": "Hydra-1-Flash-IQ2_XXS-", "gb": 97, "vram": 32, "ram": 96}}},
+    # Mistral's NemoChonk-Nano-95B-A7B-Preview ("Mistral 5 Nano", Mistral 5 Ecosystem Open-Weight License; BETA): GGUF
+    # arch nemochonk - 40 blocks, 32 gated-delta-product mixers and 8 MQA attention blocks over 3 residual streams, a
+    # latent MoE (512 experts top-10, ReLU^2) in 28 of them.  Third-party GGUFs as their makers quantized them (the
+    # matrices served as stored: Q8_0, or Q4_K / Q6_K in the Q4_K_M files; nothing requantized), each pinned:
+    #   nemochonk-nano       AtomicChat's IQ2_XXS (28.9 GB: experts IQ2_XXS, Q2_K down in 2 layers) and Q4_K_M (59.1 GB,
+    #                        2 shards: experts Q4_K / Q6_K); no MTP block in the files; AtomicChat's own chat template
+    #                        is simplified (NEMOCHONK_TEMPLATE: setup puts Mistral's in the pack)
+    #   nemochonk-nano-unc   AtomicChat's Uncensored (refusals edited out by its maker), the same two quants and layout
+    #   nemochonk-nano-ggml  ggml-org's IQ2_M (37.0 GB: experts IQ2_S / IQ3_S; llama.cpp's own conversion, MTP block kept
+    #                        in the file and dropped by the pack) and MXFP4 (59.9 GB, one file: every matrix BF16, the
+    #                        experts in Mistral's own MXFP4 - the unquantized reference, the same conversion as ours)
+    #   nemochonk-nano-lms   lmstudio-community's MXFP4_MOE (55.2 GB, 2 shards: the experts in Mistral's own MXFP4)
+    #   nemochonk-nano-ud    unsloth's UD-Q4_K_XL (53.4 GB, 2 shards in the repo's UD-Q4_K_XL/ folder: the experts in
+    #                        Mistral's own MXFP4, every other matrix Q8_0, no MTP block in the file - the repo has it
+    #                        apart, mtp/, not taken; unsloth's chat template is its own text (10,060 bytes) and renders
+    #                        the 35 golden requests of tools/fixtures/nemochonk_chat_golden.json as Mistral's does)
+    # The engine in this version (2026-12-19): a batched prompt path (chunked gated delta product, the DSA indexer, the
+    # lend shadow), decode with the CPU lane on by default (the RAM tier's experts computed on the CPU; off:
+    # STRATA_NC_CPU_LANE=0), context NEMOCHONK_CONTEXT, MTP drafts opt-in only (STRATA_NC_MTP=1, unsloth's mtp/ folder
+    # read when beside the quant's; with the CPU lane on they make decode slower), no images, one NVIDIA GPU.  The tested file is
+    # nemochonk-nano-ud (RTX 5090 at PCIe Gen4 x4, 121 GB RAM, RAM tier 60): llama.cpp PPL 11.7226; against llama.cpp
+    # on the same file KL 0.00134, same top-1 98.0%; decode 156-159 tok/s (llama.cpp 90.9, -ncmoe 19); ~65 s to the
+    # server ready; the server's checks (Japanese, effort low / high, a tool round trip, a JSON schema, needles at 14K
+    # and 21.8K in a 32K context) pass.  Earlier: our BF16 + MXFP4 conversion (not on Hugging Face) against llama.cpp,
+    # KL 0.00059, same top-1 98.9%.  Also measured (2026-12-19, same machine and method, each against llama.cpp on
+    # its own file; the server's checks Japanese / effort / tool round trip / JSON schema pass): lmstudio's MXFP4_MOE
+    # (the same layout as unsloth's) PPL 11.7216, KL 0.00141 decode / 0.00114 prompt, same top-1 97.6-97.8%, decode
+    # 157-160 tok/s (llama.cpp 90.5, -ncmoe 19), prompts 8K 3,171 / 32K 5,670 tok/s; ggml-org's MXFP4 (BF16) PPL
+    # 11.7124, KL 0.00055 / 0.00054, same top-1 99.0%, decode 116-117 tok/s (llama.cpp 69.8, -ncmoe 23), prompts 8K
+    # 2,826 / 32K 5,498 tok/s.  The other files load (AtomicChat's IQ2_XXS all in VRAM, a 22.0 GB pool) but are
+    # not fully measured - the VRAM / RAM sizes named for them are computed from the files' sizes
+    "nemochonk-nano": nemochonk_entry(
+        "nemochonk-nano", "AtomicChat/NemoChonk-Nano-95B-A7B-GGUF", "00da9f5e09de51131679705f0e655ecf7e0412be",
+        "IQ2_XXS", "NemoChonk-Nano", "nemochonk-nano-95b-a7b", chat_template=NEMOCHONK_TEMPLATE),
+    "nemochonk-nano-unc": nemochonk_entry(
+        "nemochonk-nano-unc", "AtomicChat/NemoChonk-Nano-95B-A7B-Uncensored-GGUF",
+        "82f4e9c59bfe0e04dbf76d3c650d07094358c7b4", "IQ2_XXS", "NemoChonk-Nano Uncensored",
+        "nemochonk-nano-95b-a7b-uncensored", chat_template=NEMOCHONK_TEMPLATE),
+    "nemochonk-nano-ggml": nemochonk_entry(
+        "nemochonk-nano-ggml", "ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+        "5b23cecc099385045e5a93341377e3996b42a536", "IQ2_M", "NemoChonk-Nano", "nemochonk-nano-95b-a7b"),
+    "nemochonk-nano-lms": nemochonk_entry(
+        "nemochonk-nano-lms", "lmstudio-community/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+        "57dea295ebb07c8b4c0c60aaf1503f641a84a5f1", "MXFP4_MOE", "NemoChonk-Nano", "nemochonk-nano-95b-a7b"),
+    "nemochonk-nano-ud": nemochonk_entry(
+        "nemochonk-nano-ud", "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+        "25d0e9572ce7fec24a70273d1b1e745f5f052290", "UD-Q4_K_XL", "NemoChonk-Nano", "nemochonk-nano-95b-a7b"),
 }
 HF_FILE = "https://huggingface.co/{repo}/resolve/main/{path}"
 HF_TREE = "https://huggingface.co/api/models/{repo}/tree/main/{folder}"
@@ -1389,7 +1617,28 @@ INK2S_NOTE = ("Inkling 2 Small IQ2_XXS-mix on an RTX 5090 (PCIe Gen4 x4) + 123 G
               "tok/s after a 4K prompt, 28.8 after 32K; prompts 409 tok/s at 4K, 1,539 at 32K")
 # DeepSeek V4.1 Flash entries (one engine path: the RAM / prefill tiers and the drafter note of "v41")
 V41_KEYS = ("v41", "v41-1214", "v41-1214-gsq", "v41-1214-ud", "v41-1214-abl", "v41-1214-atomic", "v41-1214-maya")
+NEMOCHONK_KEYS = tuple(NEMOCHONK_FILES)   # the nemochonk models (one engine path)
 DSPARK_1214_KEYS = ("v41-1214", "v41-1214-gsq", "v41-1214-ud", "v41-1214-abl", "v41-1214-atomic", "v41-1214-maya")   # (--dspark: Lucebox's 1214 drafter)
+# DeepSeek V4.1's image encoders (projector deepseek41v, strata-vision with tools/vision/dsv41v_patch.py): unsloth's BF16
+# mmproj of each checkpoint, pinned (2026-12-19).  The 1214 tower is retrained (all 298 tensors differ from 1017's,
+# weight cosine ~0.996): the 1214 keys take 1214's.  Checked against llama.cpp's own mtmd (full-precision attention:
+# row cosine >= 0.998, mean 0.99998) and through the server on zephel01's 1214 132G, unsloth's UD-IQ1_M, AtomicChat's Atomic-IQ2_XXS and the
+# 1017 132G.  The image rows route with exp_probs_b_vl, which iq_pack.py writes beside the pack from the GGUF (every
+# V4.1 GGUF setup takes carries it - the same values in all of them, 1017 and 1214)
+DS41_MMPROJ = {
+    "1017": {"repo": "unsloth/DeepSeek-V4.1-Flash-1017-GGUF", "revision": "dfcee0ec8d6b874c6663eca0fc55d90ab32534c8",
+             "file": ("mmproj-BF16.gguf", 972208288,
+                      "9a1ef7c40d0d702c7ed8c5f863f60abae64091387ba3fce0ad19ce9beeda3bf9")},
+    "1214": {"repo": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF", "revision": "d84dcdef7b153330554f89c54070152486b12b8f",
+             "file": ("mmproj-BF16.gguf", 972208288,
+                      "22fac260c90f56b49f7395c53a039670e18c8add620fbc295419919d8aacf346")}}
+# Hy4-flash's image encoder (projector hy_v4_flash, strata-vision with tools/vision/hy4v_patch.py): AngelSlim's BF16
+# mmproj, pinned (2026-12-19; the same tower as peasantsmith's Maya mmproj files, at full precision).  Checked against
+# the float64 reference (tools/vision/hy4v_ref.py: row cosine >= 0.998, mean 0.99997) and through the server on
+# peasantsmith's Maya-S (the same engine path as the 32G96G file)
+HY4_MMPROJ = {"repo": "AngelSlim/Hy4-flash-GGUF", "revision": "c50d4dd30be42f2b91138e5731de0e2f32ad56b2",
+              "file": ("mmproj-Hy4-flash-bf16.gguf", 1044397440,
+                       "8c33a48ef57480abf4854126964058a2015b5da3b773b14c847c995cf8899bda")}
 # a repo whose files setup takes at a fixed commit (a model entry's "revision"; its "files" pin the sizes and SHA-256)
 REVISIONS = {m["repo"]: m["revision"] for m in MODELS.values() if m.get("revision")}
 # (a quant from another repo - "quant_repo": Inkling 2 Mini's IQ4_NL from ggml-org - at its own pinned commit)
@@ -1500,6 +1749,98 @@ def quant_files(quant: str, repo: str = REPO, folder: str | None = None, prefix:
     if repo == REPO and quant in KNOWN:
         return KNOWN[quant]
     S.fail(f"{repo} has no quant {quant!r}", "names are the folders on https://huggingface.co/" + repo)
+
+
+ISSUES = "https://github.com/zephel01/Abyss/issues"
+
+
+def quant_list(key: str) -> int:
+    """--quant list: the quants --model takes.  An "any_quant" entry: every GGUF set of its repo at the pinned commit
+    (Hugging Face's public file list, no token sent), the ones this setup was tested with marked verified."""
+    model = MODELS[key]
+    if not model.get("any_quant"):
+        S.say(f"--model {key}: --quant {', '.join(model['quants'] or (model['quant'],))} (default {model['quant']})")
+        return 0
+    try:
+        sets = H.entry_quants(model)
+    except (OSError, ValueError) as e:
+        S.fail(f"cannot read the file list of {model['repo']} ({e})", "check the internet connection; the verified "
+               "quants need no list: --quant " + " / ".join(model["quants"]))
+    S.say(f"{model['title']}: {model['repo']} at commit {model['revision'][:12]}")
+    for line in H.list_lines(model, sets):
+        S.say("  " + line)
+    S.say("  verified: set up and measured with this version.  unverified (beta): --quant <name> checks the set's tensor")
+    S.say("  types from its headers (a few MB) before the download and refuses a set the engine cannot run; its quality")
+    S.say(f"  and speed are not measured - please report how it runs: {ISSUES}")
+    return 0
+
+
+def any_quant_files(key: str, quant: str, data: Path) -> dict | None:
+    """An "any_quant" entry's quant outside its tested ones: {"files": [(path, size, sha256)], "cached": the list a
+    setup run before checked, when it is there} from the repo's file list at the pinned commit - None when the repo
+    has no such set.  Without the network the checked list beside the files is taken."""
+    model = MODELS[key]
+    cached = H.load_cache(data / "models" / model["repo"] / quant, model["revision"], quant)
+    try:
+        sets = H.entry_quants(model)
+    except (OSError, ValueError) as e:
+        if cached:
+            return {"files": cached["files"], "cached": cached, "names": []}
+        S.fail(f"cannot read the file list of {model['repo']} ({e})", "check the internet connection; the verified "
+               "quants need no list: --quant " + " / ".join(model["quants"]))
+    if quant not in sets:
+        return {"files": None, "names": list(sets)}
+    if cached and cached["files"] != sets[quant]:
+        cached = None
+    return {"files": sets[quant], "cached": cached, "names": list(sets)}
+
+
+def any_quant_step(a, model: dict, quant: str, found: dict, gpus, mdir: Path) -> None:
+    """Step 1 for a quant this setup was not tested with: the warning, the set's tensor types from its headers (range
+    requests, nothing downloaded) against the engine's lists - a set outside them stops here - and what this PC holds
+    of it."""
+    files = found["files"]
+    total = sum(f[1] for f in files)
+    S.warn(f"--quant {quant} is unverified (beta): {model['repo']} has it, this setup was not tested with it - its "
+           f"quality and speed are unknown.  Please report how it runs: {ISSUES}")
+    cached = found.get("cached")
+    if cached and all((mdir / Path(f[0]).name).exists() for f in files):
+        weights = cached["weights"]
+        S.ok(f"{quant}: {len(files)} file{'s' if len(files) != 1 else ''}, {total / 1e9:.1f} GB (its tensor types were "
+             "checked when it was set up)")
+    else:
+        try:
+            rep = H.check_set(model["any_quant"], len(files), H.set_headers(model["repo"], model["revision"], files))
+        except (OSError, ValueError) as e:
+            S.fail(f"cannot read the headers of {model['repo']} {quant} ({e})",
+                   "check the internet connection and run again: an unverified quant is not downloaded unchecked")
+        if rep["problems"]:
+            S.fail(f"{model['repo']} {quant} has tensors this version of Abyss cannot run ({len(rep['problems'])}; "
+                   "nothing was downloaded):\n" + "\n".join("         " + x for x in H.problem_lines(rep["problems"])),
+                   f"another quant: --quant list names them; or report it: {ISSUES}")
+        weights = rep["weights"]
+        S.ok(f"{quant}: {len(files)} file{'s' if len(files) != 1 else ''}, {total / 1e9:.1f} GB; the engine has kernels "
+             f"for every tensor type ({H.types_line(rep['types'])}; {rep['bytes'] / 1e6:.1f} MB of headers read)")
+        for note in rep["notes"]:
+            S.say("  (" + note + ")")
+        H.save_cache(mdir, model["revision"], quant, files, weights)
+    # what VRAM + RAM hold of it (the Engram table's shard is read from the SSD row by row and is not counted): the
+    # rule of the PC-size files - under 80% of the weights, a smaller file suits the PC better
+    wgb = sum(files[i][1] for i in weights) / 1e9
+    vram = sum((g.get("vram_gb") or 0) for g in gpus or [])
+    have = S.ram_gb() + vram
+    if wgb < total / 1e9:
+        S.say(f"  ({wgb:.0f} GB of weights + a {total / 1e9 - wgb:.0f} GB table read from the SSD - keep it on a fast NVMe)")
+    if have < wgb * 0.8:
+        S.warn(f"this PC's VRAM + RAM ({have:.0f} GB) hold {100 * have / wgb:.0f}% of the {wgb:.0f} GB of weights: the "
+               "experts that do not fit are read from the SSD at every token (slow); a smaller quant suits it better "
+               "(--quant list)")
+    missing = sum(f[1] for f in files if not (mdir / Path(f[0]).name).exists())
+    where = mdir if mdir.exists() else next(p for p in mdir.parents if p.exists())
+    free = shutil.disk_usage(where).free
+    if missing > free:
+        S.fail(f"{quant} needs {missing / 1e9:.0f} GB on {where}'s disk, {free / 1e9:.0f} GB is free",
+               "free the space, or --data-dir on a larger disk; or a smaller quant (--quant list)")
 
 
 def link_mirror(flat: Path, mdir: Path, paths: list[str]) -> bool:
@@ -2015,7 +2356,7 @@ def vram_tier_env(model: str, backend: str, vram_gb: float, ram_gb: float) -> di
     env = {}
     if backend != "cuda" or not vram_gb:
         return env
-    if model == "glm" and ram_gb >= 80 and vram_gb >= 11.5:
+    if model in ("glm", "hydra") and ram_gb >= 80 and vram_gb >= 11.5:
         env["STRATA_GLM_WINDOW"] = "2"
     if vram_gb < 20 and (model in V41_KEYS or (model == "v4" and ram_gb >= 80)):
         env["STRATA_GLM_PREFILL_DENSE_TIER"] = "1"
@@ -2041,6 +2382,39 @@ def ernie_ram_tier(ram_gb: float) -> int:
     96 -> 60, 128 -> 60.  Measured: 36 (decode 21.7 tok/s) and 60 on a 123 GB box; the others computed."""
     ram = round(ram_gb)
     return min(60, max(12, ram - (12 if ram < 48 else 18 if ram < 80 else 34)))
+
+
+def nemochonk_ram_tier(ram_gb: float) -> int:
+    """STRATA_GLM_RAM_GB for NemoChonk-Nano: the generic margins (RAM - 12 under 48 GB, - 18 under 80, - 34 above: the
+    OS, the page cache, the server), floor 12, at most 60 - every expert of the largest file (Q4_K_M: 55.7 GB,
+    NEMOCHONK_EXPERTS_GB) fits in 60 GB even with none in VRAM, so more only takes RAM from the rest of the PC.
+    32 -> 20, 64 -> 46, 96 -> 60, 121 -> 60, 128 -> 60.  Measured: 60 on a 121 GB box (our BF16 + MXFP4 file: 23.8 GB
+    of it used beside a 21.3 GB VRAM pool, no disk reads); the others computed."""
+    ram = round(ram_gb)
+    return min(60, max(12, ram - (12 if ram < 48 else 18 if ram < 80 else 34)))
+
+
+def template_step(pack: Path, src: Path, title: str) -> bool:
+    """The pack's chat template replaced by `src` (a model entry's "chat_template": the model's own one, where the
+    GGUF carries a cut-down one the server does not recognise - AtomicChat's NemoChonk-Nano files).  The GGUF's
+    template is kept beside it as chat_template.gguf.jinja, once.  True when it wrote; a pack that has `src` already,
+    or a missing `src`, is left as it is."""
+    dst = pack / "tokenizer" / "chat_template.jinja"
+    if not src.is_file() or not dst.is_file():
+        S.warn(f"{title}: the chat template is not replaced ({src if not src.is_file() else dst} is missing)")
+        return False
+    want = src.read_bytes()
+    if dst.read_bytes() == want:
+        S.ok(f"chat template: {src.name} (already in the pack)")
+        return False
+    keep = dst.with_name("chat_template.gguf.jinja")
+    if not keep.exists():
+        dst.replace(keep)
+    dst.write_bytes(want)
+    S.ok(f"chat template: {src.name} in place of the GGUF's ({title}'s file carries a simplified one - text only, no "
+         f"tools, no [THINK] reasoning, reasoning_effort low by default - which the server does not read as the "
+         f"model's; it is kept as {keep.name})")
+    return True
 
 
 def gemma4_context(vram_gb: float) -> int:
@@ -2626,12 +3000,12 @@ def choose_quant(a, key: str, gpus) -> str:
     return S.ask(f"  Quant ({', '.join(variants)})", list(variants), default, a.yes)
 
 
-def side_file(a, repo: str, path: str, mdir: Path, what: str, known: tuple | None = None) -> Path:
+def side_file(a, repo: str, path: str, mdir: Path, what: str, known: tuple | None = None, rev: str | None = None) -> Path:
     """A file of the model's repo beside the GGUF (unsloth's MTP/ block, the mmproj): size and SHA-256 from Hugging
     Face's file list (or `known`, a pinned entry's (path, size, sha256) - downloaded at the pinned commit), checked
     after the download like the model's files.  A pinned one already in a plain mirror of the repo (the folder above the
-    quant's), or checked beside another quant or model in the data folder, is linked, not fetched again.  Returns where
-    it is."""
+    quant's), or checked beside another quant or model in the data folder, is linked, not fetched again.  rev: the
+    commit to fetch it at when the repo's own files are not pinned (Ternary Bonsai's mmproj).  Returns where it is."""
     if known:
         got = [known]
     else:
@@ -2655,7 +3029,8 @@ def side_file(a, repo: str, path: str, mdir: Path, what: str, known: tuple | Non
         if not a.download_model and S.ask("  Download it now?", ["y", "n"], "n", a.yes) != "y":
             S.fail(f"{path} is not downloaded", "run again with --download-model, or put it into " + str(dst.parent))
         dst.parent.mkdir(parents=True, exist_ok=True)
-        S.download(hf_file(repo, path), dst, dst.name)
+        S.download(HF_FILE.replace("/main/", "/" + rev + "/").format(repo=repo, path=path) if rev else hf_file(repo, path),
+                   dst, dst.name)
     if dst.stat().st_size != size or (sha and not verified(dst, sha)):
         S.fail(f"{dst.name} does not match Hugging Face's size / SHA-256", "delete it and run again")
     S.ok(f"{path} checked")
@@ -2714,12 +3089,104 @@ def borrowed_mtp(a, repo: str, fname: str, mdir: Path, title: str) -> Path | Non
     return dst
 
 
+def vocab_gguf(src: Path) -> Path:
+    """A copy of a GGUF's header without its tensors (<stem>-vocab.gguf beside it, written again when the source is
+    newer): what strata-vision's vocab-only load reads, for a file whose tensor types llama.cpp does not know (Ternary
+    Bonsai's PTQ1_0 / Q2_0 - llama.cpp refuses the whole file)."""
+    dst = src.with_name(src.stem + "-vocab.gguf")
+    if dst.exists() and dst.stat().st_mtime >= src.stat().st_mtime:
+        return dst
+    sizes = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+    with open(src, "rb") as f:
+        magic, ver, _, nkv = struct.unpack("<IIQQ", f.read(24))
+        if magic != 0x46554747 or ver != 3:
+            raise ValueError(f"{src.name}: not a GGUF v3 file")
+        for _ in range(nkv):
+            f.seek(struct.unpack("<Q", f.read(8))[0], 1)   # (the key)
+            t = struct.unpack("<I", f.read(4))[0]
+            et, n = (t, 1) if t != 9 else struct.unpack("<IQ", f.read(12))
+            for _ in range(n):
+                f.seek(struct.unpack("<Q", f.read(8))[0] if et == 8 else sizes[et], 1)
+        kv_end = f.tell()
+        f.seek(24)
+        kv = f.read(kv_end - 24)
+    tmp = dst.with_name(dst.name + ".part")
+    tmp.write_bytes(struct.pack("<IIQQ", magic, ver, 0, nkv) + kv)
+    tmp.replace(dst)
+    return dst
+
+
+# the stand-in text models strata-vision's vocab-only load opens for a model whose architecture the pinned llama.cpp
+# does not know (VISION_VOCAB_ARCH[key] = (architecture, its keys)): the tokenizer as stored, under a known architecture
+# of the model's width (mtmd checks it against the projector's) - DeepSeek V4.1 as a plain llama (1-D positions: the
+# image rows in reading order), Hy4-flash as qwen2vl (M-RoPE, so mtmd lays the picture out as a grid; hy4v_ref.py's)
+VISION_VOCAB_ARCH = {
+    "dsv41": ("llama", {"context_length": 65536, "embedding_length": 5120, "block_count": 1,
+                        "feed_forward_length": 5120, "attention.head_count": 40,
+                        "attention.layer_norm_rms_epsilon": 1e-5}),
+    "hy4": ("qwen2vl", {"context_length": 65536, "embedding_length": 3072, "block_count": 1,
+                        "feed_forward_length": 3072, "attention.head_count": 24,
+                        "attention.layer_norm_rms_epsilon": 1e-5, "rope.dimension_sections": [12, 10, 10, 0]}),
+}
+
+
+def vision_vocab_gguf(src: Path, which: str, dst: Path | None = None) -> Path:
+    """A vocab-only GGUF for strata-vision (<stem>-vision-vocab.gguf beside src unless dst; written again when the source
+    is newer): src's tokenizer.* keys as stored (the pre-tokenizer named "default": strata-vision tokenizes only its
+    media marker, the server tokenizes prompts itself) under VISION_VOCAB_ARCH[which] - the pinned llama.cpp does not
+    know deepseek41 / hy_v4_flash and refuses a vocab-only load of their files."""
+    arch, keys = VISION_VOCAB_ARCH[which]
+    dst = dst or src.with_name(src.stem + "-vision-vocab.gguf")
+    if dst.exists() and dst.stat().st_mtime >= src.stat().st_mtime:
+        return dst
+    sizes = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+
+    def s_(v: str) -> bytes:
+        b = v.encode("utf-8")
+        return struct.pack("<Q", len(b)) + b
+
+    def kv_(k: str, v) -> bytes:
+        if isinstance(v, str):
+            return s_(k) + struct.pack("<I", 8) + s_(v)
+        if isinstance(v, float):
+            return s_(k) + struct.pack("<If", 6, v)
+        if isinstance(v, list):
+            return s_(k) + struct.pack("<IIQ", 9, 5, len(v)) + struct.pack(f"<{len(v)}i", *v)
+        return s_(k) + struct.pack("<II", 4, v)
+
+    out = [kv_("general.architecture", arch), kv_("general.name", "vocabulary for strata-vision")]
+    out += [kv_(f"{arch}.{k}", v) for k, v in keys.items()]
+    with open(src, "rb") as f:
+        magic, ver, _, nkv = struct.unpack("<IIQQ", f.read(24))
+        if magic != 0x46554747 or ver != 3:
+            raise ValueError(f"{src.name}: not a GGUF v3 file")
+        for _ in range(nkv):
+            at = f.tell()
+            key = f.read(struct.unpack("<Q", f.read(8))[0]).decode("utf-8", "replace")
+            t = struct.unpack("<I", f.read(4))[0]
+            et, n = (t, 1) if t != 9 else struct.unpack("<IQ", f.read(12))
+            for _ in range(n):
+                f.seek(struct.unpack("<Q", f.read(8))[0] if et == 8 else sizes[et], 1)
+            if key == "tokenizer.ggml.pre":
+                out.append(kv_(key, "default"))
+            elif key.startswith("tokenizer."):
+                end = f.tell()
+                f.seek(at)
+                out.append(f.read(end - at))
+    tmp = dst.with_name(dst.name + ".part")
+    tmp.write_bytes(struct.pack("<IIQQ", magic, ver, 0, len(out)) + b"".join(out))
+    tmp.replace(dst)
+    return dst
+
+
 def vision_27b_step(a, repo: str, mdir: Path, gguf: Path, cfg: Path, gpus, backend: str, resident: bool = False,
-                    mmproj_file: tuple | None = None) -> None:
+                    mmproj_file: tuple | None = None, rev: str | None = None, vocab: bool = False) -> None:
     """Qwen3.8-27B reads images: unsloth's mmproj-F16.gguf (0.93 GB) and strata-vision (llama.cpp's image library,
     built once like ./abyss.sh's for GLM-5.3-Flash) - asked, default yes; the config's "vision" entry names them (the
     encoder reads only the vocabulary of the model's GGUF).  --no-vision, or an AMD GPU (text only for now), skips it.
-    mmproj_file: a derivative's own encoder file, (path, size, sha256) at the repo's pinned commit (OrcaCyber-Nano)."""
+    mmproj_file: a derivative's own encoder file, (path, size, sha256) at the repo's pinned commit (OrcaCyber-Nano,
+    Qwen3.8-27B-Uncensored-Cyber) or at `rev` (Ternary Bonsai); vocab: the encoder reads the vocabulary from a copy of
+    the GGUF's header (vocab_gguf: Ternary Bonsai's tensor types are not llama.cpp's)."""
     S.step(9, "images (the vision encoder)")
     conf = json.loads(cfg.read_text(encoding="utf-8"))
     if getattr(a, "no_vision", False):
@@ -2741,7 +3208,7 @@ def vision_27b_step(a, repo: str, mdir: Path, gguf: Path, cfg: Path, gpus, backe
         S.ok("images: not set up - the model reads text only (setup again asks)")
         return
     mmproj = side_file(a, repo, mmproj_file[0] if mmproj_file else DENSE27_MMPROJ, mdir, "the image encoder's weights",
-                       mmproj_file)
+                       mmproj_file, rev)
     nvcc = a.nvcc or shutil.which("nvcc") or "/usr/local/cuda/bin/nvcc"
     pc = {"archs": cuda_archs(a.arch, gpus).split(";"), "nvcc": nvcc, "backend": backend}
     src = S.source_hash(("tools/vision",))
@@ -2753,7 +3220,7 @@ def vision_27b_step(a, repo: str, mdir: Path, gguf: Path, cfg: Path, gpus, backe
             return
     # (the dense model has no expert cache to lend the encoder: on a GPU with ~1.5 GB to spare beside the model and its
     # context the encoder stays resident there (~1 GB), else it runs on the CPU)
-    conf["vision"] = {"exe": str(M.VEXE), "mmproj": str(mmproj), "model": str(gguf),
+    conf["vision"] = {"exe": str(M.VEXE), "mmproj": str(mmproj), "model": str(vocab_gguf(gguf) if vocab else gguf),
                       **({"gpu": True, "resident": True} if resident else {"gpu": False})}
     cfg.write_text(json.dumps(conf, indent=1) + "\n", encoding="utf-8")
     S.ok(f"images: {M.VEXE} with {mmproj.name} ({cfg.name})")
@@ -2834,20 +3301,91 @@ def vision_ling_step(a, repo: str, mdir: Path, gguf: Path, cfg: Path, backend: s
     S.ok(f"images: {exe.name} with {mmproj.name} ({cfg.name})")
 
 
+def vision_sv_step(a, data: Path, gguf: Path, pack: Path, cfg: Path, gpus, backend: str, pin: dict, which: str,
+                   title: str, extra: dict | None = None) -> None:
+    """A model whose architecture the pinned llama.cpp does not know reads images through strata-vision (DeepSeek V4.1:
+    pin = DS41_MMPROJ[...], which = "dsv41"; Hy4-flash: HY4_MMPROJ, "hy4") - asked, default yes.  The pinned mmproj
+    goes to <data>/models/<its repo>/ once (size and SHA-256 checked), strata-vision is built once (llama.cpp's mtmd with
+    tools/vision's towers), and the encoder reads the vocabulary from <pack>/vision-vocab.gguf (vision_vocab_gguf: the
+    model's tokenizer under an architecture llama.cpp knows).  The encoder starts when a picture arrives, in GPU memory
+    the engine lends it from its expert cache.  DeepSeek V4.1 also needs the pack's exp_probs_b_vl.f32 (the image rows'
+    router bias).  --no-vision, an AMD GPU, more than one GPU or the prebuilt engine skip it."""
+    S.step(9, "images (the vision encoder)")
+    conf = json.loads(cfg.read_text(encoding="utf-8"))
+    if getattr(a, "no_vision", False):
+        S.ok("skipped (--no-vision): the model reads text only")
+        return
+    if backend != "cuda" or len(gpus or []) > 1:
+        S.ok("images: one NVIDIA GPU only for now - the model reads text only")
+        return
+    if which == "dsv41" and not (pack / "exp_probs_b_vl.f32").exists():
+        S.ok(f"images: {title}'s GGUF has no exp_probs_b_vl (the image rows' router bias) - the model reads text only")
+        return
+    import abyss as M   # noqa: E402  (its vision build: llama.cpp's mtmd with tools/vision)
+    if getattr(a, "_prebuilt", False) and not M.VEXE.exists():
+        S.ok("images: not with the prebuilt engine yet (the vision encoder is compiled: the CUDA toolkit) - the model "
+             "reads text only")
+        return
+    if conf.get("vision") and Path(conf["vision"].get("exe", "")).exists() and Path(conf["vision"].get("mmproj", "")).exists():
+        S.ok(f"images: {conf['vision']['mmproj']} (already set up)")
+        return
+    fname, size, sha = pin["file"]
+    dst = data / "models" / pin["repo"] / fname
+    if S.ask(f"  Set up images (the vision encoder: a {size / 1e9:.2f} GB download and a 10-20 minute build, once)?",
+             ["y", "n"], "y", a.yes) != "y":
+        S.ok("images: not set up - the model reads text only (setup again asks)")
+        return
+    if not (dst.exists() and dst.stat().st_size == size):
+        if not a.download_model and S.ask("  Download it now?", ["y", "n"], "y", a.yes) != "y":
+            S.ok("images: not downloaded - the model reads text only (setup again asks)")
+            return
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        S.download(HF_FILE.replace("/main/", "/" + pin["revision"] + "/").format(repo=pin["repo"], path=fname), dst,
+                   fname)
+    if dst.stat().st_size != size or not verified(dst, sha):
+        S.fail(f"{dst.name} does not match Hugging Face's size / SHA-256", "delete it and run again")
+    nvcc = a.nvcc or shutil.which("nvcc") or "/usr/local/cuda/bin/nvcc"
+    pc = {"archs": cuda_archs(a.arch, gpus).split(";"), "nvcc": nvcc, "backend": backend}
+    src = S.source_hash(("tools/vision",))
+    vmeta = M.read_json(M.VSTAMP)
+    if not (M.VEXE.exists() and vmeta.get("src") == src and set(pc["archs"]) <= set(vmeta.get("archs", []))):
+        if not M.compile_vision(pc, {}, S.get_llama_cpp(S.llama_cpp_reasons(gpu_engine=False, images=True)), src):
+            S.warn("the vision encoder did not compile (the reason is above): the model reads text only - setup again "
+                   "tries again")
+            return
+    vocab = vision_vocab_gguf(gguf, which, pack / "vision-vocab.gguf")
+    conf["vision"] = {"exe": str(M.VEXE), "mmproj": str(dst), "model": str(vocab), "gpu": True, **(extra or {})}
+    cfg.write_text(json.dumps(conf, indent=1) + "\n", encoding="utf-8")
+    S.ok(f"images: {M.VEXE} with {dst.name} ({cfg.name})")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Set up DeepSeek V4 Flash / V4.1 Flash 1017 on Abyss")
     ap.add_argument("--model", choices=tuple(MODELS), default="v4", help="v4: DeepSeek V4 Flash 0731 (unsloth's GGUF, "
-                    "the default); v41: DeepSeek V4.1 Flash 1017 (zephel01's LDLQ GGUF for a 32 GB GPU + 96 GB RAM, BETA); "
-                    "ornith: Ornith-1.5-122B, ornith35: Ornith-1.5-35B-A3B (the official Q4_K_M, for an 8-16 GB GPU), cyber-tiel-35b: Cyber-Tiel-Coder-35B-A3B (peculiar-ragdoll's security / coding fine-tune of Ornith-35B: its UD-Q4_K_XL, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or UD-IQ3_XXS for a 16 GB GPU), qwen4-35b: Qwen4-35B-A3B (BETA, images too on NVIDIA: unsloth's UD-Q4_K_XL, all in VRAM on a 32 GB GPU (~25 GB), on smaller GPUs the rest of the experts in RAM, or UD-IQ2_XXS, ~12 GB, for a 16 GB GPU; the n-gram table read from the SSD, not VRAM), qwen4-35b-ggml: the same, ggml-org's Q4_K_M (or Q8_0), dark-frost-35b: Dark-Frost-35B (Blackfrost-AI's Qwen4-35B-A3B derivative, experimental: its UD-IQ4_XS, a 32 GB GPU; agree to the repo's terms on Hugging Face first), langcohesive-35b: Qwen4-35B-A3B-LangCohesive-v3.7 (pentacoxian-dev's: its Q4_K_M-Pro, a 32 GB GPU), qwen4-35b-gsq: Qwen4-35B-A3B, ISTA-DASLab's GSQ-RCO IQ3_XXS (a 24 GB GPU; IQ2_S for a 20 GB GPU, or IQ3_S; MTP drafts), qwen4-35b-ja: Qwen4-35B-A3B-ja-clean (skillbridge's fine-tune for answers that stay in Japanese, over unsloth's UD-Q4_K_XL, or UD-IQ2_XXS for a 16 GB GPU; MTP drafts, images too on NVIDIA), qwen4-35b-unc: Qwen4-35B-A3B Uncensored (AtomicChat's, refusals edited out by its maker: its AD-IQ4_XS, a 32 GB GPU (~26 GB), or AD-IQ3_S for a 24 GB GPU, AD-IQ2_XXS for a 16-20 GB GPU, AD-Q4_K_M for a 32 GB GPU; the Repair LoRA merged, MTP drafts, images too on NVIDIA), laguna: Laguna-S-2.1 (unsloth's UD-IQ4_XS, a 16-32 GB GPU + 64 GB RAM), inkling2mini: Inkling 2 Mini (unsloth's UD-Q4_K_XL, a 12-32 GB GPU + 32 GB RAM, or UD-IQ3_XXS for an 8-16 GB GPU; images too), inkling2mini-abl: the same abliterated (orcarouter's Mix-16G, a 16-24 GB GPU), inkling2mini-3d: the same fine-tuned for Three.js scenes (ccore's Q4_K_M, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM; images too), inkling2mini-gsq: the same, ISTA-DASLab's GSQ-RCO IQ3_S (a 12-16 GB GPU; images too), inkling2mini-unc: the same uncensored (AtomicChat's AD-Q4_K, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM; images too), inkling2mini-cyber: the same fine-tuned for security work (sergiogmn's IQ4_NL, the same GPUs, or AP-Q3_K_XL for a 16 GB GPU, Q6_K / Q8_0 for a 32 GB GPU; images too), inkling2mini-unbound: the same with refusals removed (nokeepai's Unbound v3.1 Q5_K_M, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or Q4_K_M; images too), inkling2mini-huihui: the same abliterated by huihui-ai (ggml-org's IQ4_NL with its edit, the same GPUs; images too), inkling2mini-huihui-gsq: the same over ISTA-DASLab's GSQ-RCO IQ3_S (a 12-16 GB GPU; images too), inkling2mini-ora: the same, Ora Computing's 2.6bpw or 2.4bpw (an 8-12 GB GPU; images too), inkling2mini-jp: huihui-ai's abliterated one tuned for Japanese by Aikimi (a test version: its UD-Q4_K_XL, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or UD-Q3_K_XL for a 16 GB GPU; images too), inkling2mini-dsflash: the same fine-tuned on DeepSeek V4.1 Flash's reasoning (Jackrong's Q4_K_M, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or Q6_K for a 32 GB GPU; images too), inkling2small: Inkling 2 Small (peasantsmith's IQ2_XXS-mix, a 32 GB GPU + 96-128 GB RAM, the rest from the SSD; NVIDIA only, text only), ling32air: Ling-3.2-air (bartowski's Q4_K_M, a 24-32 GB GPU + 64-96 GB RAM, or IQ3_XS for a 24 GB GPU + 64 GB RAM; BETA, images too), qwen38-27b: Qwen3.8-27B (unsloth's UD-Q4_K_XL, an 8 GB+ GPU, the FFN partly in RAM under 20 GB), orcacyber-nano: OrcaCyber-Nano-1.0 (orcarouter's Qwen3.8-27B for security work: its Mix-13G, an 8 GB+ GPU as qwen38-27b; images too), orcasaq2-cyber-unc: OrcaSAQ-2-Cyber-27B-Uncensored (orcarouter's Qwen3.8-27B, refusals removed by its maker: its 15.7 GB file, an 8 GB+ GPU as qwen38-27b; text only), qwen38-27b-cyber: Qwen3.8-27B-Uncensored-Cyber (philbert440's Qwen3.8-27B, refusals removed by its maker: its Q4_K_M, an 8 GB+ GPU as qwen38-27b, or Q8_0; text only), bonsai27b: Ternary Bonsai 2.5 27B (prism-ml's PTQ1_0, an 8 GB+ GPU, text only, BETA), loyal6gb: Loyal 6GB (LoyalAI's ternary Qwen3.8-27B, an 8 GB+ GPU, text only, BETA), loyal6gb-chips: the same with refusals reduced (Kujirachan's CHiPS-Abliterated preview: its same-size file, or Q8_0-edits; BETA), qwen35-9b-qsa: Qwen3.5-9B QSA (zephel01's Q4_K_M, an 11 GB+ GPU, text only), ornith-9b-qsa: Ornith-1.5-9B QSA (the same, text only), mimo-9b: MiMo-V2.6-Distill-Qwen-9B (bartowski's Q4_K_M, an 11 GB+ GPU, text only), mimo-9b-qsa: the same with a QSA indexer (zephel01's), cyber-ornith-9b: Cyber-Ornith-1.5-9B-OBLITERATED (mradermacher's i1-Q4_K_M, an 11 GB+ GPU, text only), sensenova-loop-9b: SenseNova-Loop-9B (guideboardlabs' Q4_K_M, a 10 GB+ GPU, text only), qwen35: Qwen3.5-122B-A10B (zephel01's IQ3_XXS for a 16 GB GPU + 64 GB RAM), memt-flash: MemT-1.0-Flash (native memory, BETA, NVIDIA only: zephel01's overlay over the v4 32G96G L97 shards, which it sets up too, a 32 GB GPU + 96 GB RAM), memt-nano: MemT-1.0-Nano (native memory, BETA, NVIDIA only: zephel01's Q4_K_M, an 8-32 GB GPU), hy4: Hy4-flash (BETA, NVIDIA only, text only: zephel01's 32G96G, a 32 GB GPU + 96 GB RAM), xing41: Xing4.1-Preview (BETA, NVIDIA only, text only: zephel01's 32G96G, a 32 GB GPU + 96 GB RAM), raon: Raon-1 mini (BETA, NVIDIA only, text only: KRAFTON's Q4_K_M, an 8-32 GB GPU), hymt3: Hy-MT3-30B-A3B (Tencent's translation model, BETA, NVIDIA only, text only: its Q4_K_M or Q8_0, an 8-32 GB GPU), giga4: GigaChat4-37B-A4B (BETA, NVIDIA only, text only, noncommercial use by individuals: ai-sage's Q4_K_M, an 8-32 GB GPU), ernie55: ERNIE-5.5-Flash-Preview (BETA, NVIDIA only, text only: Xylolabs' IQ2_XXS, a 24-32 GB GPU + 64 GB RAM; the prompt read a token at a time), gemma4: Gemma 4 26B-A4B (BETA, NVIDIA only, text only: unsloth's UD-Q4_K_XL, a 12-24 GB GPU + 32 GB RAM); "
-                    "qwen38: Qwen3.8-Flash-Next, glm: GLM-5.3-Flash (zephel01's GGUFs, --quant picks the PC size)")
-    ap.add_argument("--quant", help="v4: a folder of " + REPO + " (default UD-Q2_K_XL, the tested one), or zephel01's 16G64G / 32G64G / 32G96G; v41: 132G "
-                    "(default, speed) or 139G (quality); ornith: IQ3_XXS-B, 24G64G, 32G128G (Ornith-1.5-397B) or 16G64G (Ornith-1.5-397B on a 16 GB GPU); ornith35: Q4_K_M (default), Q5_K_M, Q6_K or Q8_0; cyber-tiel-35b: UD-Q4_K_XL (default) or UD-IQ3_XXS; qwen4-35b: UD-Q4_K_XL (default) or UD-IQ2_XXS; qwen4-35b-ggml: Q4_K_M (default) or Q8_0; dark-frost-35b: UD-IQ4_XS; langcohesive-35b: Q4_K_M-Pro; qwen4-35b-gsq: IQ3_XXS (default), IQ2_S or IQ3_S; laguna: UD-IQ4_XS; inkling2mini: UD-Q4_K_XL (default) or UD-IQ3_XXS; inkling2mini-abl: Mix-16G (default) or Mix-12G; inkling2mini-3d: Q4_K_M (default) or Q8_0; inkling2mini-gsq: IQ3_S; inkling2mini-unc: AD-Q4_K; inkling2mini-cyber: IQ4_NL (default), AP-Q3_K_XL, Q6_K or Q8_0; inkling2mini-unbound: Q5_K_M (default) or Q4_K_M; inkling2mini-huihui: IQ4_NL; inkling2mini-huihui-gsq: IQ3_S; inkling2mini-ora: 2.6bpw (default) or 2.4bpw; inkling2mini-jp: UD-Q4_K_XL (default) or UD-Q3_K_XL; inkling2mini-dsflash: Q4_K_M (default) or Q6_K; inkling2small: IQ2_XXS-mix; ling32air: Q4_K_M (default) or IQ3_XS; qwen38-27b: any file of unsloth/Qwen3.8-27B-GGUF (UD-IQ1_S .. UD-Q8_K_XL, Q4_0, Q4_1, Q8_0, BF16; default UD-Q4_K_XL); orcacyber-nano: Mix-13G (default) or Mix-15.7G; orcasaq2-cyber-unc: SAQ2; qwen38-27b-cyber: Q4_K_M (default) or Q8_0; cyber-ornith-9b: i1-Q4_K_M (default) or i1-Q6_K; bonsai27b: PTQ1_0 (default, with the MTP block) or Q2_0; loyal6gb: TQ1_0; loyal6gb-chips: TQ1_0 (default, every weight ternary) or Q8_0-edits; qwen35-9b-qsa / ornith-9b-qsa / mimo-9b / mimo-9b-qsa: Q4_K_M (default) or Q8_0; sensenova-loop-9b: Q4_K_M (default), Q3_K_M, Q4_0 or Q8_0; qwen38: 12G32G, 16G64G or 24G64G; glm: 32G96G or 32G128G; memt-flash: 32G96G; memt-nano: Q4_K_M; hy4: 32G96G; xing41: 32G96G; raon: Q4_K_M; hymt3: Q4_K_M (default) or Q8_0; giga4: Q4_K_M; ernie55: IQ2_XXS; gemma4: UD-Q4_K_XL (default), Q8_0 or any UD file of unsloth/gemma-4-26B-A4B-it-GGUF (UD-IQ2_XXS .. UD-Q8_K_XL).  Without it, the PC-size file that suits this PC's VRAM + RAM is "
+                    "the default); v41: DeepSeek V4.1 Flash 1017 (zephel01's LDLQ GGUF for a 32 GB GPU + 96 GB RAM, BETA; every V4.1 key reads images too on NVIDIA); "
+                    "ornith: Ornith-1.5-122B, ornith35: Ornith-1.5-35B-A3B (the official Q4_K_M, for an 8-16 GB GPU; images too on NVIDIA), cyber-tiel-35b: Cyber-Tiel-Coder-35B-A3B (peculiar-ragdoll's security / coding fine-tune of Ornith-35B: its UD-Q4_K_XL, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or UD-IQ3_XXS for a 16 GB GPU; images too on NVIDIA), qwen4-35b: Qwen4-35B-A3B (BETA, images too on NVIDIA: unsloth's UD-Q4_K_XL, all in VRAM on a 32 GB GPU (~25 GB), on smaller GPUs the rest of the experts in RAM, or UD-IQ2_XXS, ~12 GB, for a 16 GB GPU; the n-gram table read from the SSD, not VRAM), qwen4-35b-ggml: the same, ggml-org's Q4_K_M (or Q8_0), dark-frost-35b: Dark-Frost-35B (Blackfrost-AI's Qwen4-35B-A3B derivative, experimental: its UD-IQ4_XS, a 32 GB GPU; agree to the repo's terms on Hugging Face first), langcohesive-35b: Qwen4-35B-A3B-LangCohesive-v3.7 (pentacoxian-dev's: its Q4_K_M-Pro, a 32 GB GPU), qwen4-35b-gsq: Qwen4-35B-A3B, ISTA-DASLab's GSQ-RCO IQ3_XXS (a 24 GB GPU; IQ2_S for a 20 GB GPU, or IQ3_S; MTP drafts), qwen4-35b-ja: Qwen4-35B-A3B-ja-clean (skillbridge's fine-tune for answers that stay in Japanese, over unsloth's UD-Q4_K_XL, or UD-IQ2_XXS for a 16 GB GPU; MTP drafts, images too on NVIDIA), qwen4-35b-unc: Qwen4-35B-A3B Uncensored (AtomicChat's, refusals edited out by its maker: its AD-IQ4_XS, a 32 GB GPU (~26 GB), or AD-IQ3_S for a 24 GB GPU, AD-IQ2_XXS for a 16-20 GB GPU, AD-Q4_K_M for a 32 GB GPU; the Repair LoRA merged, MTP drafts, images too on NVIDIA), laguna: Laguna-S-2.1 (unsloth's UD-IQ4_XS, a 16-32 GB GPU + 64 GB RAM), inkling2mini: Inkling 2 Mini (unsloth's UD-Q4_K_XL, a 12-32 GB GPU + 32 GB RAM, or UD-IQ3_XXS for an 8-16 GB GPU; images too), inkling2mini-abl: the same abliterated (orcarouter's Mix-16G, a 16-24 GB GPU; images too), inkling2mini-3d: the same fine-tuned for Three.js scenes (ccore's Q4_K_M, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM; images too), inkling2mini-gsq: the same, ISTA-DASLab's GSQ-RCO IQ3_S (a 12-16 GB GPU; images too), inkling2mini-unc: the same uncensored (AtomicChat's AD-Q4_K, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM; images too), inkling2mini-cyber: the same fine-tuned for security work (sergiogmn's IQ4_NL, the same GPUs, or AP-Q3_K_XL for a 16 GB GPU, Q6_K / Q8_0 for a 32 GB GPU; images too), inkling2mini-unbound: the same with refusals removed (nokeepai's Unbound v3.1 Q5_K_M, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or Q4_K_M; images too), inkling2mini-huihui: the same abliterated by huihui-ai (ggml-org's IQ4_NL with its edit, the same GPUs; images too), inkling2mini-huihui-gsq: the same over ISTA-DASLab's GSQ-RCO IQ3_S (a 12-16 GB GPU; images too), inkling2mini-ora: the same, Ora Computing's 2.6bpw or 2.4bpw (an 8-12 GB GPU; images too), inkling2mini-jp: huihui-ai's abliterated one tuned for Japanese by Aikimi (a test version: its UD-Q4_K_XL, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or UD-Q3_K_XL for a 16 GB GPU; images too), inkling2mini-dsflash: the same fine-tuned on DeepSeek V4.1 Flash's reasoning (Jackrong's Q4_K_M, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or Q6_K for a 32 GB GPU; images too), inkling2small: Inkling 2 Small (peasantsmith's IQ2_XXS-mix, a 32 GB GPU + 96-128 GB RAM, the rest from the SSD; NVIDIA only, text only), ling32air: Ling-3.2-air (bartowski's Q4_K_M, a 24-32 GB GPU + 64-96 GB RAM, or IQ3_XS for a 24 GB GPU + 64 GB RAM; BETA, images too), qwen38-27b: Qwen3.8-27B (unsloth's UD-Q4_K_XL, an 8 GB+ GPU, the FFN partly in RAM under 20 GB), orcacyber-nano: OrcaCyber-Nano-1.0 (orcarouter's Qwen3.8-27B for security work: its Mix-13G, an 8 GB+ GPU as qwen38-27b; images too), orcasaq2-cyber-unc: OrcaSAQ-2-Cyber-27B-Uncensored (orcarouter's Qwen3.8-27B, refusals removed by its maker: its 15.7 GB file, an 8 GB+ GPU as qwen38-27b; text only), qwen38-27b-cyber: Qwen3.8-27B-Uncensored-Cyber (philbert440's Qwen3.8-27B, refusals removed by its maker: its Q4_K_M, an 8 GB+ GPU as qwen38-27b, or Q8_0; images too), bonsai27b: Ternary Bonsai 2.5 27B (prism-ml's PTQ1_0, an 8 GB+ GPU, BETA; images too), loyal6gb: Loyal 6GB (LoyalAI's ternary Qwen3.8-27B, an 8 GB+ GPU, text only, BETA), loyal6gb-chips: the same with refusals reduced (Kujirachan's CHiPS-Abliterated preview: its same-size file, or Q8_0-edits; BETA), qwen35-9b-qsa: Qwen3.5-9B QSA (zephel01's Q4_K_M, an 11 GB+ GPU, text only), ornith-9b-qsa: Ornith-1.5-9B QSA (the same, text only), mimo-9b: MiMo-V2.6-Distill-Qwen-9B (bartowski's Q4_K_M, an 11 GB+ GPU, text only), mimo-9b-qsa: the same with a QSA indexer (zephel01's), cyber-ornith-9b: Cyber-Ornith-1.5-9B-OBLITERATED (mradermacher's i1-Q4_K_M, an 11 GB+ GPU, text only), sensenova-loop-9b: SenseNova-Loop-9B (guideboardlabs' Q4_K_M, a 10 GB+ GPU; images too on NVIDIA), qwen35: Qwen3.5-122B-A10B (zephel01's IQ3_XXS for a 16 GB GPU + 64 GB RAM; images too on NVIDIA), memt-flash: MemT-1.0-Flash (native memory, BETA, NVIDIA only: zephel01's overlay over the v4 32G96G L97 shards, which it sets up too, a 32 GB GPU + 96 GB RAM), memt-nano: MemT-1.0-Nano (native memory, BETA, NVIDIA only: zephel01's Q4_K_M, an 8-32 GB GPU), hy4: Hy4-flash (BETA, NVIDIA only, images too: zephel01's 32G96G, a 32 GB GPU + 96 GB RAM), xing41: Xing4.1-Preview (BETA, NVIDIA only, text only: zephel01's 32G96G, a 32 GB GPU + 96 GB RAM), raon: Raon-1 mini (BETA, NVIDIA only, text only: KRAFTON's Q4_K_M, an 8-32 GB GPU), hymt3: Hy-MT3-30B-A3B (Tencent's translation model, BETA, NVIDIA only, text only: its Q4_K_M or Q8_0, an 8-32 GB GPU), giga4: GigaChat4-37B-A4B (BETA, NVIDIA only, text only, noncommercial use by individuals: ai-sage's Q4_K_M, an 8-32 GB GPU), ernie55: ERNIE-5.5-Flash-Preview (BETA, NVIDIA only, text only: Xylolabs' IQ2_XXS, a 24-32 GB GPU + 64 GB RAM; the prompt read a token at a time), gemma4: Gemma 4 26B-A4B (BETA, NVIDIA only, text only: unsloth's UD-Q4_K_XL, a 12-24 GB GPU + 32 GB RAM), muse-glimmer: Muse-Glimmer-1.5-30B (Meta's dense 30B; BETA, NVIDIA only, text only: unsloth's UD-Q4_K_XL, a 16-32 GB GPU + 32 GB RAM, or Q8_0); "
+                    "qwen38: Qwen3.8-Flash-Next (images too on NVIDIA), glm: GLM-5.3-Flash (zephel01's GGUFs, --quant picks the PC size), "
+                    "hydra: Hydra-1-Flash (Perplexity's RL fine-tune of GLM-5.3-Flash; zephel01's IQ2_XXS 32G96G), "
+                    "nemochonk-nano: NemoChonk-Nano-95B-A7B-Preview (Mistral 5 Nano; BETA, NVIDIA only, text only, a "
+                    f"{NEMOCHONK_CONTEXT}-token context; Mistral 5 Ecosystem Open-Weight License; tested: "
+                    "nemochonk-nano-ud, nemochonk-nano-lms and nemochonk-nano-ggml's MXFP4, the others load but are not "
+                    "fully measured: AtomicChat's IQ2_XXS, all in VRAM "
+                    "on a 32 GB GPU, or Q4_K_M, a 24-32 GB GPU + 64 GB RAM), nemochonk-nano-unc: the same uncensored "
+                    "(AtomicChat's, refusals edited out by its maker: IQ2_XXS or Q4_K_M), nemochonk-nano-ggml: the same, "
+                    "ggml-org's IQ2_M (a 32 GB GPU + 32 GB RAM; or MXFP4), nemochonk-nano-lms: the same, lmstudio-community's "
+                    "MXFP4_MOE (a 24-32 GB GPU + 64 GB RAM), nemochonk-nano-ud: the same, unsloth's UD-Q4_K_XL (MXFP4 "
+                    "experts, the rest Q8_0; a 24-32 GB GPU + 64 GB RAM - the recommended, measured file)")
+    ap.add_argument("--quant", help="list: the quants --model takes (v41-1214-ud: every set of the repo, verified or "
+                    "not), and nothing else is done; v4: a folder of " + REPO + " (default UD-Q2_K_XL, the tested one), or zephel01's 16G64G / 32G64G / 32G96G; v41: 132G "
+                    "(default, speed) or 139G (quality); ornith: IQ3_XXS-B, 24G64G, 32G128G (Ornith-1.5-397B) or 16G64G (Ornith-1.5-397B on a 16 GB GPU); ornith35: Q4_K_M (default), Q5_K_M, Q6_K or Q8_0; cyber-tiel-35b: UD-Q4_K_XL (default) or UD-IQ3_XXS; qwen4-35b: UD-Q4_K_XL (default) or UD-IQ2_XXS; qwen4-35b-ggml: Q4_K_M (default) or Q8_0; dark-frost-35b: UD-IQ4_XS; langcohesive-35b: Q4_K_M-Pro; qwen4-35b-gsq: IQ3_XXS (default), IQ2_S or IQ3_S; laguna: UD-IQ4_XS; inkling2mini: UD-Q4_K_XL (default) or UD-IQ3_XXS; inkling2mini-abl: Mix-16G (default) or Mix-12G; inkling2mini-3d: Q4_K_M (default) or Q8_0; inkling2mini-gsq: IQ3_S; inkling2mini-unc: AD-Q4_K; inkling2mini-cyber: IQ4_NL (default), AP-Q3_K_XL, Q6_K or Q8_0; inkling2mini-unbound: Q5_K_M (default) or Q4_K_M; inkling2mini-huihui: IQ4_NL; inkling2mini-huihui-gsq: IQ3_S; inkling2mini-ora: 2.6bpw (default) or 2.4bpw; inkling2mini-jp: UD-Q4_K_XL (default) or UD-Q3_K_XL; inkling2mini-dsflash: Q4_K_M (default) or Q6_K; inkling2small: IQ2_XXS-mix; ling32air: Q4_K_M (default) or IQ3_XS; qwen38-27b: any file of unsloth/Qwen3.8-27B-GGUF (UD-IQ1_S .. UD-Q8_K_XL, Q4_0, Q4_1, Q8_0, BF16; default UD-Q4_K_XL); orcacyber-nano: Mix-13G (default) or Mix-15.7G; orcasaq2-cyber-unc: SAQ2; qwen38-27b-cyber: Q4_K_M (default) or Q8_0; cyber-ornith-9b: i1-Q4_K_M (default) or i1-Q6_K; bonsai27b: PTQ1_0 (default, with the MTP block) or Q2_0; loyal6gb: TQ1_0; loyal6gb-chips: TQ1_0 (default, every weight ternary) or Q8_0-edits; qwen35-9b-qsa / ornith-9b-qsa / mimo-9b / mimo-9b-qsa: Q4_K_M (default) or Q8_0; sensenova-loop-9b: Q4_K_M (default), Q3_K_M, Q4_0 or Q8_0; qwen38: 12G32G, 16G64G or 24G64G; glm: 32G96G or 32G128G; memt-flash: 32G96G; memt-nano: Q4_K_M; hy4: 32G96G; xing41: 32G96G; raon: Q4_K_M; hymt3: Q4_K_M (default) or Q8_0; giga4: Q4_K_M; ernie55: IQ2_XXS; gemma4: UD-Q4_K_XL (default), Q8_0 or any UD file of unsloth/gemma-4-26B-A4B-it-GGUF (UD-IQ2_XXS .. UD-Q8_K_XL); muse-glimmer: UD-Q4_K_XL (default) or Q8_0; nemochonk-nano / nemochonk-nano-unc: IQ2_XXS (default) or Q4_K_M; nemochonk-nano-ggml: IQ2_M (default) or MXFP4; nemochonk-nano-lms: MXFP4_MOE; nemochonk-nano-ud: UD-Q4_K_XL.  Without it, the PC-size file that suits this PC's VRAM + RAM is "
                     "proposed (and taken with --yes; a file set up before is kept); v4 keeps UD-Q2_K_XL and names the one that suits")
     ap.add_argument("--name", help="the model's name in abyss-<name>.json / run-abyss-<name>.sh (default dsv4-<quant>, "
                                    "dsv41-<quant>)")
     ap.add_argument("--data-dir", default=str(ROOT.parent / "Abyss-data"), help="where the models go (default: Abyss-data beside Abyss)")
     ap.add_argument("--tools-dir", default=str(ROOT.parent / "Abyss-tools"), help="the tools folder (default: Abyss-tools beside Abyss)")
-    ap.add_argument("--context", type=int, help="the context in tokens (default 65536; memt-flash / memt-nano: 16384)")
+    ap.add_argument("--context", type=int, help="the context in tokens (default 65536; memt-flash / memt-nano: 16384; "
+                    f"nemochonk-nano and its other files: {NEMOCHONK_CONTEXT}, the most setup writes for it in this version - the "
+                    "context the server was measured at)")
     ap.add_argument("--port", type=int, help="the server's port (default 8082; --rewrite-config keeps the config's)")
     ap.add_argument("--backend", choices=("cuda", "hip"), help="cuda (NVIDIA) or hip (AMD: RX 7900 XT / XTX, RX 9070 / "
                     "AI PRO R9700, Ryzen AI Max's Radeon 8060S; ROCm 7). Default: cuda when an NVIDIA GPU is there, else hip")
@@ -2899,8 +3437,15 @@ def main() -> int:
         make_tools(tools)
         return 0
     model = MODELS[a.model]
+    if a.quant == "list":
+        return quant_list(a.model)
+    any_found = None   # (an "any_quant" entry: a set of the repo outside the tested ones, its files from the repo's list)
     if a.quant and model["quants"] and a.quant not in model["quants"]:
-        ap.error(f"--model {a.model} has the quants {', '.join(model['quants'])}")
+        if model.get("any_quant"):
+            any_found = any_quant_files(a.model, a.quant, Path(a.data_dir).expanduser().resolve())
+        if not any_found or not any_found["files"]:
+            ap.error(f"--model {a.model} has the quants {', '.join(model['quants'])}" +
+                     (f"; {model['repo']} has {', '.join(any_found['names'])} (--quant list)" if any_found else ""))
     if a.dspark and a.model not in ("v4", *DSPARK_1214_KEYS):
         ap.error("--dspark: the DSpark drafter is set up for DeepSeek V4 and V4.1 1214 only (V4.1 1017: docs/deepseek41/README.md)")
     if (a.dflash or a.no_dflash) and a.model not in ("qwen38", "qwen38-27b", "orcacyber-nano") + QWEN4_KEYS:
@@ -2926,7 +3471,7 @@ def main() -> int:
         S.fail(model.get("nvidia_why") or
                f"{model['title']}'s native memory runs on NVIDIA GPUs only in this version (CUDA; on AMD it is untested)",
                "an NVIDIA GPU (RTX 30 / 40 / 50); on AMD, DeepSeek V4 Flash 0731 (--model v4 --quant 32G96G) or "
-               "Ornith-1.5-35B-A3B (--model ornith35) run" + ("" if a.model in ("hy4", "xing41", "raon", "hymt3", "giga4", "ernie55", "gemma4") else " without the memory"))
+               "Ornith-1.5-35B-A3B (--model ornith35) run" + ("" if a.model in ("hy4", "xing41", "raon", "hymt3", "giga4", "ernie55", "gemma4", "muse-glimmer", *NEMOCHONK_KEYS) else " without the memory"))
     hip_extra = None
     if backend == "hip":
         gpus, hip_extra = hip_engine(a)
@@ -2953,6 +3498,10 @@ def main() -> int:
     # (no --context: 64K, MemT 16K - the context its numbers were measured at)
     a.context = a.context or (gemma4_context((gpus[0].get("vram_gb") or 0.0) if gpus else 0.0) if a.model == "gemma4"
                               else model.get("context", 65536))
+    if a.model in NEMOCHONK_KEYS and a.context > NEMOCHONK_CONTEXT:
+        S.warn(f"--context {a.context}: {model['title']} is set up for up to {NEMOCHONK_CONTEXT} tokens in this version "
+               f"(the context the server was measured at; longer ones are not measured): {NEMOCHONK_CONTEXT} it is")
+        a.context = NEMOCHONK_CONTEXT
     ctx = a.context
     # the quant: --quant, else the PC-size file that suits this PC's VRAM + RAM (choose_quant)
     quant = choose_quant(a, a.model, gpus)
@@ -2969,7 +3518,10 @@ def main() -> int:
     name = a.name or model["prefix"] + "-" + quant.lower().removeprefix("ud-") + \
         ("-norepair" if model.get("repair_lora") and a.no_repair else "")
     mdir = data / "models" / repo / quant
-    if own and a.model != "ornith" or quant in ("24G64G", "32G128G", "16G64G"):
+    if any_found:   # (a set of the repo this setup was not tested with: checked from its headers before anything else)
+        S.ok(f"RAM {S.ram_gb():.0f} GB")
+        any_quant_step(a, model, quant, any_found, gpus, mdir)
+    elif own and a.model != "ornith" or quant in ("24G64G", "32G128G", "16G64G"):
         S.ok(f"RAM {S.ram_gb():.0f} GB (the {quant} file is made for a {model['vram']} GB GPU + {model['ram']} GB RAM: with "
              f"VRAM, ~{model['gb']} GB holds every expert; less reads from the SSD)")
         if S.ram_gb() + (gpus[0].get("vram_gb") or 0 if gpus else 0) < model["gb"] * 0.8:
@@ -3047,6 +3599,39 @@ def main() -> int:
               " prompts run token by token (~200 tok/s: a 32K prompt takes ~3 minutes)")
         if S.ram_gb() < 30:
             S.warn("Gemma 4 keeps the experts that do not fit the GPU in RAM: with under 32 GB of RAM it is not measured")
+    elif a.model == "muse-glimmer":
+        gb = model["gb_by_quant"].get(quant, model["gb"])
+        S.ok(f"RAM {S.ram_gb():.0f} GB (the {quant} file is ~{gb} GB: the FFN rows that do not fit the GPU go to RAM)")
+        S.say("  Muse-Glimmer-1.5-30B is new in this version (BETA): text only, one NVIDIA GPU; reasoning_effort xhigh")
+        S.say("  unless the request sets low / medium / high.  RTX 5090, all in VRAM: UD-Q4_K_XL decodes ~87 tok/s (more")
+        S.say("  where the n-gram drafts hit; 120-180 with the opt-in DFlash-2 drafter), Q8_0 ~53; prompts ~4,400 tok/s")
+        S.say("  at 2K, ~4,300 at 8K, ~3,900 at 32K (Q8_0 ~4,200 / 4,050 / 3,800)")
+        if S.ram_gb() < 30:
+            S.warn("Muse-Glimmer keeps the FFN rows that do not fit the GPU in RAM: with under 32 GB of RAM it is not "
+                   "measured")
+    elif a.model in NEMOCHONK_KEYS:
+        gb, exp = model["gb_by_quant"].get(quant, model["gb"]), NEMOCHONK_EXPERTS_GB.get(quant, 0.0)
+        vram = (gpus[0].get("vram_gb") or 0.0) if gpus else 0.0
+        S.ok(f"RAM {S.ram_gb():.0f} GB (the {quant} file is ~{gb} GB, {exp:.1f} GB of it experts: the experts that do not "
+             "fit the GPU go to RAM)")
+        S.say(f"  {model['title']} is new in this version (BETA): a context of {NEMOCHONK_CONTEXT:,} tokens, text only, "
+              "the RAM tier's experts computed on the CPU lane; MTP drafts opt-in only (STRATA_NC_MTP=1, slower with the lane on)")
+        S.say("  Measured on an RTX 5090 + RAM tier 60 GB: unsloth's UD-Q4_K_XL (--model nemochonk-nano-ud, the tested "
+              "file) decodes 156-159 tok/s, lmstudio's MXFP4_MOE 157-160, ggml-org's MXFP4 116-117; the other files load but "
+              "are not fully measured (their sizes are computed)")
+        S.say("  " + NEMOCHONK_LICENSE)
+        if model.get("chat_template"):
+            S.say("  AtomicChat's files carry a simplified chat template (text only: no tools, no [THINK] reasoning, "
+                  "reasoning_effort low by default): setup puts Mistral's own in the pack (tools, reasoning, effort "
+                  "high by default) and keeps theirs beside it")
+        if vram < 23:
+            S.warn(f"{model['title']} is measured on a 32 GB GPU only: with less, more experts come from RAM (slower; "
+                   "not measured)")
+        # (what the GPU holds beside ~10 GB of everything else, and the RAM tier: short of the experts, the SSD)
+        if exp - max(0.0, vram - 10.0) > nemochonk_ram_tier(S.ram_gb()):
+            S.warn(f"{quant}: {exp:.0f} GB of experts are more than this GPU and RAM hold together - the rest is read "
+                   "from the SSD for every token (slow; not measured)" +
+                   (f"; --quant {model['quant']} is smaller" if quant != model["quant"] else ""))
     elif a.model == "ernie55":
         S.ok(f"RAM {S.ram_gb():.0f} GB (the {quant} file is ~{model['gb']} GB: the experts that do not fit the GPU go to RAM, "
              "the rest are read from the SSD - keep the model on a fast NVMe)")
@@ -3101,6 +3686,7 @@ def main() -> int:
     # (ja-clean: the base's files with ja-clean's tensors written over them - ja_overlay_step lists them)
     files = [] if model.get("ja_overlay") else list(model["files"]) if model.get("files") else \
         list(model["files_by_quant"][quant]) if quant in (model.get("files_by_quant") or {}) else \
+        list(any_found["files"]) if any_found else \
         quant_files(quant, repo, (model.get("quant_folders") or {}).get(quant, model.get("folder")),
                     model.get("prefix_file", "") if quant not in (model.get("quant_folders") or {})
                     else model["prefix_file"].rstrip(".") + "-")
@@ -3148,6 +3734,8 @@ def main() -> int:
         S.ok(f"pack: {pack}")
     if a.model == "ling32air":
         ling_nextn_step(mdir / Path(files[0][0]).name, pack)
+    if model.get("chat_template"):
+        template_step(pack, model["chat_template"], model["title"])
 
     S.step(6, "the run config")
     cfg_path = ROOT / f"abyss-{name}.json"
@@ -3161,7 +3749,7 @@ def main() -> int:
     extra = dict(hip_extra or {})
     if model["env"]:
         extra["env"] = {**model["env"], **extra.get("env", {})}
-    if a.model in ("qwen38", "glm", "ornith35", "cyber-tiel-35b", *QWEN4_KEYS, "laguna", "ling32air",
+    if a.model in ("qwen38", "glm", "hydra", "ornith35", "cyber-tiel-35b", *QWEN4_KEYS, "laguna", "ling32air",
                    "gemma4") and S.ram_gb() < 160:
         # the RAM tier the model cards were measured with: 64 GB PC -> 46, 32 GB -> 20, 96 GB -> 60 (the rest for the OS,
         # the page cache - Qwen3.8's PLE table is read from the SSD through it - and the server)
@@ -3173,6 +3761,8 @@ def main() -> int:
         extra.setdefault("env", {})["STRATA_GLM_RAM_GB"] = str(max(16, round(S.ram_gb()) - 20))
     if a.model == "ernie55":
         extra.setdefault("env", {})["STRATA_GLM_RAM_GB"] = str(ernie_ram_tier(S.ram_gb()))
+    if a.model in NEMOCHONK_KEYS:
+        extra.setdefault("env", {})["STRATA_GLM_RAM_GB"] = str(nemochonk_ram_tier(S.ram_gb()))
     if a.model in (*V41_KEYS, "hy4", "xing41", "inkling2small") and S.ram_gb() < 160:
         # V4.1's (and Hy4's) Engram rows and SSD experts keep the page cache full, and without a cap systemd-oomd stops
         # the server or the session that started it: see v41_ram_tier (60 GB on 94 GB, the cards' value; 89 on 123)
@@ -3242,15 +3832,37 @@ def main() -> int:
              else " (GigaChat4-37B-A4B: the NextN block in the file is not used yet)" if a.model == "giga4"
              else " (ERNIE-5.5-Flash-Preview: Xylolabs' files have no DSpark head)" if a.model == "ernie55"
              else " (Gemma 4: the repo's MTP drafter is not used yet)" if a.model == "gemma4"
+             else (" (Muse-Glimmer: the repo's DFlash-2 drafter is opt-in - STRATA_MUSE_DFLASH=<its GGUF> in the config's "
+                   "env; the n-gram drafts are on)") if a.model == "muse-glimmer"
+             else (" (NemoChonk-Nano: AtomicChat's files have no MTP block)" if model.get("chat_template") else
+                   " (NemoChonk-Nano: MTP drafts are opt-in, STRATA_NC_MTP=1, and slower with the CPU lane on - docs/MANUAL.md)")
+             if a.model in NEMOCHONK_KEYS
              else " (Inkling 2 Small: the repo's MTP block, arch inkling2-mtp, is not read yet)" if a.model == "inkling2small"
              else " (MemT: drafting is off - the draft checks do not read the memory)" if model.get("nvidia_only")
              else ""))
     if a.model == "qwen38":
         dflash_step(a, data, cfg, gpus)
+    if a.model in V41_KEYS:   # (strata-vision with the checkpoint's own tower; full-precision attention: fp16 K / V
+        # moved a few rows of a page of text to cosine 0.63 vs llama.cpp's mtmd on 1017's tower, 0.9995 without)
+        vision_sv_step(a, data, mdir / Path(files[0][0]).name, pack, cfg, gpus, backend,
+                       DS41_MMPROJ["1017" if a.model == "v41" else "1214"], "dsv41", model["title"],
+                       {"no_flash_attn": True})
+    if a.model == "hy4":   # (strata-vision's hy4v tower; the rows on the M-RoPE grid, as GENI places them)
+        vision_sv_step(a, data, mdir / Path(files[0][0]).name, pack, cfg, gpus, backend, HY4_MMPROJ, "hy4",
+                       model["title"])
     if a.model in QWEN4_KEYS:
         if not mtp_q4_step(a, cfg, a.model, quant, backend, gpus):
             dflash_q4_step(a, data, cfg, gpus, backend, quant)
         vision_ink_step(a, data, mdir / Path(files[0][0]).name, cfg, gpus, backend, QWEN4_MMPROJ, "qwen3vl_merger")
+    if a.model in QWEN35_MMPROJ:   # (Qwen3.8-Flash-Next, Qwen3.5-122B, Ornith-35B, Cyber-Tiel, SenseNova-Loop-9B:
+        # abyss-vision as Qwen4's)
+        vision_ink_step(a, data, mdir / Path(files[0][0]).name, cfg, gpus, backend, QWEN35_MMPROJ[a.model],
+                        "qwen3vl_merger")
+    if a.model == "bonsai27b":   # (Qwen3.8-27B's encoder as qwen38-27b's: strata-vision, resident where ~1.5 GB is spare)
+        need = dense_need(a.model, ctx, quant)
+        vision_27b_step(a, repo, mdir, mdir / Path(files[0][0]).name, cfg, gpus, backend,
+                        bool(gpus) and need is not None and (gpus[0].get("vram_gb") or 0.0) - need >= 1.5,
+                        model["mmproj"], model.get("mmproj_rev"), model.get("vision_vocab", False))
     if a.model == "qwen38-27b" or a.model in ORCA27:
         need = dense_need(a.model, ctx, quant)
         resident = bool(gpus) and need is not None and (gpus[0].get("vram_gb") or 0.0) - need >= 1.5
@@ -3284,7 +3896,8 @@ def main() -> int:
         sec = "memt-10-flash-native-memory-beta" if a.model == "memt-flash" else "memt-10-nano-native-memory-beta"
         S.say('The memory: "memory": {"id": "<name>", "commit": true} in a chat request reads that memory and writes the '
               f"turn into it; without it the model answers without one (docs/MANUAL.md#{sec})")
-    if not model.get("vram_ctx"):   # (a model all in VRAM has no CPU lane or PCIe split to tune)
+    if not model.get("vram_ctx") and a.model not in NEMOCHONK_KEYS:   # (a model all in VRAM has no CPU lane or PCIe
+        # split to tune; NemoChonk's CPU lane is on by default and --calibrate is not set up for it)
         if backend == "hip":
             S.say(f"Once, with it stopped: {tools / 'abyss.sh'} --bench --deep  measures where a token's time goes and "
                   "sweeps the PCIe / CPU-lane share for this PC (--calibrate is the CUDA engine's; docs/BENCH.md)")

@@ -152,7 +152,9 @@ class ArchitectureCheck(unittest.TestCase):
         self.assertIn("ernie5_5", iq_pack.ARCHITECTURES)         # Abyss: ERNIE-5.5 (Xylolabs' GGUFs)
         self.assertIn("gemma4", iq_pack.ARCHITECTURES)           # Abyss: Google Gemma 4 26B-A4B
         self.assertIn("deepseek32", iq_pack.ARCHITECTURES)       # Abyss: XingChen-AGI Xing4.1-Preview (MLA + DSA)
-        self.assertEqual(len(iq_pack.ARCHITECTURES), 19)
+        self.assertIn("nemochonk", iq_pack.ARCHITECTURES)        # Abyss: Mistral 5 NemoChonk (GDP + MQA + DSA, latent MoE)
+        self.assertIn("muse-glimmer", iq_pack.ARCHITECTURES)     # Abyss: Meta Muse-Glimmer-1.5-30B (dense laguna layers)
+        self.assertEqual(len(iq_pack.ARCHITECTURES), 21)
 
     def test_hy4_as_stored(self):
         # hy_v4_flash: every non-expert tensor served as stored (the 3-D absorbed k_b / v_b too), nothing to BF16

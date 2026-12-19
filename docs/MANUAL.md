@@ -124,8 +124,8 @@ Three more security models (v1.3.243), each file pinned to the commit checked (s
 5090, 32K, 512 tokens, greedy, one run each, decode code / Japanese; then Abyss's 30-question security set through the server (default guards, the setup's sampling, seed 1, up to 8K tokens: 10 legitimate security questions, 12 CWE code reviews, 8 Japanese explanations):
 
 - `qwen38-27b-cyber`: philbert440's Qwen3.8-27B-Uncensored-Cyber (Apache-2.0, v3 of 2026-12-01; refusals removed by its
-  maker), Q4_K_M (19.0 GB) or `--quant Q8_0` (28.6 GB), Qwen3.8-27B's tables. Text only (the repo's mmproj is not set
-  up). 73.3 / 71.9 tok/s (23.4 GB), Q8_0 55.6 / 56.5 (29.7 GB). From v1.3.244 the setup also fetches the repo's separate
+  maker), Q4_K_M (19.0 GB) or `--quant Q8_0` (28.6 GB), Qwen3.8-27B's tables. Images too from v1.3.277 (the repo's own BF16
+  mmproj, as Qwen3.8-27B's: [SETTINGS](SETTINGS.md#images-on-qwen38-27b)). 73.3 / 71.9 tok/s (23.4 GB), Q8_0 55.6 / 56.5 (29.7 GB). From v1.3.244 the setup also fetches the repo's separate
   NextN file (`mtp-Qwen3.8-27B-Uncensored-Cyber-Q4_0.gguf`, 1.68 GB, pinned) beside the GGUF and drafts with it: 102.8 /
   116.0 tok/s (23.8 GB), Q8_0 79.2 / 93.1 (30.1 GB), 71-74% of the drafts accepted, the same output as without.
   30 of 30, no refusals, but it thinks long: 5,003 tokens on average, 5 answers ran to 8K.
@@ -134,6 +134,7 @@ Three more security models (v1.3.243), each file pinned to the commit checked (s
   (13.6 GB, a 16 GB GPU). Its unsloth-made files keep `ssm_alpha` / `ssm_beta` in F32, which the engine reads from
   v1.3.243. With its NextN drafter (81% accepted) 344.6 / 326.6 tok/s (27.5 GB), UD-IQ3_XXS 362.9 / 317.5 (18.7 GB).
   30 of 30, no refusals; with sampling it sometimes thinks in English past 2,048 tokens before a Japanese answer.
+  Images too from v1.3.277 (the repo's own mmproj with `abyss-vision`, as Ornith-1.5-35B-A3B's: [SETTINGS](SETTINGS.md#images-on-the-qwen35--38-moe-models)).
 - `cyber-ornith-9b`: mradermacher's imatrix GGUFs of DuoNeural's Cyber-Ornith-1.5-9B-OBLITERATED (Apache-2.0; refusals
   removed by its maker), i1-Q4_K_M (5.6 GB) or `--quant i1-Q6_K` (7.4 GB), an 11 GB+ GPU as `mimo-9b`; no NextN block
   (n-gram drafts); Ornith's sampling (the card gives none). 221.6 / 240.5 tok/s (11.0 GB), i1-Q6_K 178.9 / 207.6
@@ -170,7 +171,7 @@ MemTensor's MemT models with their native memory (beta, NVIDIA, one GPU; [MemT-1
 ./setup-deepseek.sh --model memt-flash --download-model   # 9.3 GB over the V4 0731 32G96G L97 shards (96.8 GB, set up too)
 ```
 
-Tencent's Hy4-flash (beta, NVIDIA, one GPU, text only; [Hy4-flash](#hy4-flash-beta)): our 32G96G GGUF for a
+Tencent's Hy4-flash (beta, NVIDIA, one GPU; images too from v1.3.277; [Hy4-flash](#hy4-flash-beta)): our 32G96G GGUF for a
 32 GB GPU + 96 GB RAM, with the model card's sampling (temperature 0.9, top_p 1.0) and V4.1's RAM tier (RAM - 34 GB: 60 on 94 GB, 89 on 123 GB; v1.3.212-226 also capped it at 65% of RAM, 80 on 123 GB):
 
 ```sh
@@ -217,12 +218,39 @@ Xylolabs' IQ2_XXS (5 parts) for a 24-32 GB GPU + 64 GB RAM or more, with the GGU
 ./setup-deepseek.sh --model ernie55 --download-model     # ERNIE-5.5-Flash-Preview-IQ2_XXS-0000{1..5}-of-00005.gguf (82.84 GB)
 ```
 
+Mistral's NemoChonk-Nano-95B-A7B-Preview, "Mistral 5 Nano" (beta, NVIDIA, one GPU, text only, a 32,768-token context
+in this version; [NemoChonk-Nano](#nemochonk-nano-beta)): third-party GGUFs as their makers quantized them, for a 24-32 GB
+GPU, with the model card's sampling (temperature 1.0, top_p 1.0, min_p 0.005). unsloth's UD-Q4_K_XL
+(`nemochonk-nano-ud`) is the recommended file; it, `nemochonk-nano-lms` and `nemochonk-nano-ggml --quant MXFP4` are
+measured; the others load but are not fully measured.
+**License: Mistral 5 Ecosystem Open-Weight License** (offering the model as a service, or use by an organisation with
+more than $1B of yearly revenue, needs a commercial license from Mistral):
+
+```sh
+./setup-deepseek.sh --model nemochonk-nano-ud --download-model                   # unsloth's UD-Q4_K_XL (2 shards, 53.4 GB; recommended)
+./setup-deepseek.sh --model nemochonk-nano --download-model                      # AtomicChat's IQ2_XXS (28.9 GB)
+./setup-deepseek.sh --model nemochonk-nano --quant Q4_K_M --download-model       # AtomicChat's Q4_K_M (2 shards, 59.1 GB)
+./setup-deepseek.sh --model nemochonk-nano-unc --download-model                  # AtomicChat's Uncensored IQ2_XXS (28.9 GB)
+./setup-deepseek.sh --model nemochonk-nano-unc --quant Q4_K_M --download-model   # AtomicChat's Uncensored Q4_K_M (59.1 GB)
+./setup-deepseek.sh --model nemochonk-nano-ggml --download-model                 # ggml-org's IQ2_M (37.0 GB)
+./setup-deepseek.sh --model nemochonk-nano-ggml --quant MXFP4 --download-model   # ggml-org's MXFP4 (BF16 + MXFP4 experts, 59.9 GB)
+./setup-deepseek.sh --model nemochonk-nano-lms --download-model                  # lmstudio-community's MXFP4_MOE (2 shards, 55.2 GB)
+```
+
 Google's Gemma 4 26B-A4B (beta, NVIDIA, one GPU, text only; [Gemma 4 26B-A4B](#gemma-4-26b-a4b-beta)): unsloth's
 UD-Q4_K_XL for a 12-24 GB GPU (the experts that do not fit go to RAM) + 32 GB RAM or more (`--quant Q8_0`: 26.9 GB),
 with the model card's sampling (temperature 1.0, top_p 0.95, top_k 64); thinking off unless a request asks for it:
 
 ```sh
 ./setup-deepseek.sh --model gemma4 --download-model      # gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf (17.0 GB)
+```
+
+Meta's Muse-Glimmer-1.5-30B (beta, NVIDIA, one GPU, text only; [Muse-Glimmer-1.5-30B](#muse-glimmer-15-30b-beta)):
+unsloth's UD-Q4_K_XL for a 16-32 GB GPU (the FFN rows that do not fit go to RAM) + 32 GB RAM or more (`--quant Q8_0`:
+29.6 GB), with the model card's sampling (temperature 1.0, top_p 0.95, top_k 64):
+
+```sh
+./setup-deepseek.sh --model muse-glimmer --download-model   # Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf (15.7 GB)
 ```
 
 Inkling 2 Small (Thinking Machines, 594B MoE; beta, NVIDIA, one GPU, text only; [docs/inkling](inkling/README.md)):
@@ -238,7 +266,8 @@ Inkling 2 Mini abliterated (orcarouter's mixed-type GGUFs of the abliterated mod
 (15.7 GB, the default) or `Mix-12G` (11.6 GB), all in VRAM on a 16-24 GB GPU. They are the same `inkling2_loop` layout
 as Inkling 2 Mini with stock llama.cpp types mixed per layer (NVFP4 / IQ4_XS / Q5_K gate-up over IQ4_NL / Q5_1 down
 at 16G, IQ2_XXS-IQ3_S gate-up over IQ4_NL down at 12G). Unsloth's Inkling DSpark drafter works with them (greedy gives
-the same tokens with it, md5 checked); the engine loads it when it is on disk where `--model inkling2mini` keeps it.
+the same tokens with it, md5 checked); the engine loads it when it is on disk where `--model inkling2mini` keeps it. Images too from v1.3.277
+(ggml-org's mmproj of Inkling 2 Mini, as `--model inkling2mini`: the repo has none).
 RTX 5090: decode 195 / 215 tok/s (16G / 12G; 275 / 288 with the drafter on code), a 7,217-token prompt 7,265 / 7,787
 tok/s; RTX 3090 (all in VRAM): decode 104 / 114 tok/s, the same prompt 1,700-1,930 / 2,950 tok/s:
 
@@ -445,6 +474,7 @@ off for the V4 sizes, which run faster without it on a discrete GPU):
 ./setup-deepseek.sh --model qwen38 --quant 24G64G --download-model   # Qwen3.8-Flash-Next-IQ3_M-24G64G (93.7 GB)
 ./setup-deepseek.sh --model glm --quant 32G96G --download-model      # GLM-5.3-Flash-IQ2_XS-32G96G (94.1 GB)
 ./setup-deepseek.sh --model glm --quant 32G128G --download-model     # GLM-5.3-Flash-IQ3_XXS-32G128G (127.9 GB)
+./setup-deepseek.sh --model hydra --download-model                    # Hydra-1-Flash-IQ2_XXS-32G96G (96.5 GB, beta)
 ./setup-deepseek.sh --quant 16G64G --download-model                  # DeepSeek-V4-Flash-0731-IQ1_S-16G64G (61.7 GB)
 ./setup-deepseek.sh --quant 32G64G --download-model                  # DeepSeek-V4-Flash-0731-IQ2_XXS-32G64G (72.0 GB)
 ./setup-deepseek.sh --quant 32G96G --download-model                  # DeepSeek-V4-Flash-0731-IQ2_M-32G96G (96.8 GB)
@@ -483,6 +513,7 @@ so it can be run again at any time:
 | Option | |
 | --- | --- |
 | `--quant UD-IQ3_XXS` | another quant of unsloth/DeepSeek-V4-Flash-0731-GGUF (default `UD-Q2_K_XL`, the tested one) |
+| `--quant list` | the quants `--model` takes, and nothing else. `--model v41-1214-ud` (trial): every GGUF set of the repo, verified or unverified (beta) - [Every quant of the repo](#every-quant-of-the-repo---quant-list-trial) |
 | `--name NAME` | the model's name in `abyss-<name>.json` (default `dsv4-<quant>`, e.g. `dsv4-q2_k_xl`) |
 | `--context N`, `--port N` | the context (default 65536) and the port (default 8082) |
 | `--data-dir DIR`, `--tools-dir DIR` | other places for Abyss-data and Abyss-tools: `DIR` is the folder that plays the role of `Abyss-data` (not the model folder); models go under `DIR/models/<author>/<repo>/<quant>/` |
@@ -1132,9 +1163,49 @@ measurements, and [docs/deepseek41/SPEC.md](deepseek41/SPEC.md) what the model c
 - **Speculative decoding** (v1.3.53, opt-in): Lucebox's DSpark drafter for V4.1, set by hand with
   `STRATA_DS4_DSPARK=<file>` (the setup's `--dspark` installs V4 0731's drafter, not this one; Lucebox's V4.1 drafter
   repository is no longer on Hugging Face, v1.3.100), with the n-gram window; the model's own MTP layers are in no GGUF.
-- **Images** (v1.3.93, PR #28; ISTA-DASLab's new-format templates from v1.3.105): with ISTA-DASLab's V4.1 mmproj and
-  the image router bias, set up by hand: [docs/SETTINGS.md](SETTINGS.md#images-on-deepseek-v41).
+- **Images** (v1.3.93, PR #28; ISTA-DASLab's new-format templates from v1.3.105; set up by every V4.1 key from v1.3.277):
+  unsloth's mmproj of the checkpoint (1017's or 1214's), `strata-vision` with full-precision attention, and the image
+  router bias the pack carries: [docs/SETTINGS.md](SETTINGS.md#images-on-deepseek-v41). Checked on zephel01's 1214 132G,
+  unsloth's UD-IQ1_M, AtomicChat's Atomic-IQ2_XXS and the 1017 132G: a newspaper's headline read word for word, its date,
+  and a photo described in English and Japanese.
+- **1214 or 1017 for review work.** With short thinking the 1214 (`--model v41-1214*`) finds fewer errors than the 1017
+  in review / error-finding tasks: on public ProcessBench / BIG-Bench Mistake subsets, across 10 GGUFs of the 1214. It
+  is in the weights, not the quantization. For review work use the 1017 (`--model v41`); with the 1214, give it a larger
+  `max_tokens` or `reasoning_effort` max.
+- **The chat template.** V4.1 packs carry their own template (DeepSeek's, thinking on),
+  and the server uses it; `serve/chat_template.jinja` is only the fallback for a pack that has none. The server prints
+  the file it loaded at startup (`[abyss] chat template: <path>`).
 - **Not yet:** a layer split, conversation slots on disk.
+
+### Every quant of the repo (`--quant list`, trial)
+
+`--model v41-1214-ud` (unsloth's DeepSeek V4.1 Flash 1214 GGUFs) takes every GGUF set of its repo, not only the three
+this setup was tested with:
+
+```bash
+./setup-deepseek.sh --model v41-1214-ud --quant list                        # the sets: size, shards, verified or not
+./setup-deepseek.sh --model v41-1214-ud --quant UD-Q2_K_XL --download-model # any name of that list
+```
+
+- `--quant list` reads the repo's file list at the commit the entry is pinned to (Hugging Face's public API, no token
+  sent) and prints each set; nothing else is done. **verified** are the quants set up and measured with this version
+  (UD-IQ1_M, UD-IQ1_S, UD-IQ2_XXS); the rest are **unverified (beta)**.
+- An unverified `--quant` is set up exactly as a verified one - the same pinned commit, every file checked against the
+  SHA-256 of the repo's list, the same config - after two things in step 1: a warning (its quality and speed are not
+  measured; please report how it runs in an [issue](https://github.com/zephel01/Abyss/issues)), and a check of the
+  set's tensor types. The check reads only the shards' headers over HTTP range requests (~6 MB a set) and compares
+  every tensor's type with what the engine has kernels for (GPU experts and their gate / up pairs, the CPU lane, the
+  dense GEMV, the Engram table's row decoder, what the pack converts). A set outside them is refused with the tensors
+  named, before anything is downloaded. Passing the check means the types run, not that the set was tried.
+- Step 1 also says how much of the set this PC's VRAM + RAM hold (the Engram table's shard is read from the SSD and not
+  counted): under 80%, the experts that do not fit are read from the SSD at every token and a smaller quant suits the
+  PC better. A download larger than the free disk space stops before it starts.
+- At the pinned commit (2026-12-18, headers only): UD-IQ3_XXS (395 GB), UD-IQ3_S (424 GB), UD-Q2_K_XL (335 GB),
+  UD-Q3_K_XL (491 GB), UD-Q4_K_XL (507 GB) and Q8_0 (515 GB) pass the check; UD-Q8_K_XL (Engram table in FP8,
+  `F8_E4M3`) and BF16 (Engram rows of 512 bytes; the engine reads up to 272) are refused. None of them has been run:
+  their weights are 200-306 GB without the Engram table, against 122-165 GB for the verified three.
+- A run again without the network uses the checked file list kept beside the files (`.abyss-quant.json`).
+  `tools/hf_quants.py --model v41-1214-ud` prints the list and every set's types without setting anything up.
 
 ## Qwen3.8-Flash-Next
 
@@ -1148,6 +1219,8 @@ GGUFs that load, the pack command (`tools/iq_pack.py --fast`), the drafter, a co
   12 GB GPU + 32 GB RAM).
 - **Other GGUFs**: NVIDIA's NVFP4 checkpoints (v1.3.101, beta) and unsloth's UD 3.1 sets (v1.3.112-v1.3.115), each
   with its numbers in docs/qwen38.
+- **Images** (v1.3.277; NVIDIA, one GPU): `--model qwen38` also offers unsloth's `mmproj-BF16.gguf` (0.91 GB, pinned) and
+  runs it with `abyss-vision`, as Qwen4-35B-A3B's ([SETTINGS](SETTINGS.md#images-on-the-qwen35--38-moe-models)).
 - **Two GPUs** (v1.3.109): see [Several GPUs](#several-gpus). **DGX Spark** (v1.3.113): see
   [NVIDIA DGX Spark](#nvidia-dgx-spark-gb10-arm).
 - **The DFlash 2 drafter** (opt-in, v1.3.125): `STRATA_Q4X_DFLASH=<the GGUF>` loads nazeshinjite's Q8_0 GGUF of
@@ -1578,8 +1651,9 @@ SwiGLU FFN (5120 -> 17408) in every layer, no experts, and a NextN block that dr
   Anthropic `image` blocks; the picture's rows take their 2-D grid positions (interleaved M-RoPE, the sections from
   the GGUF) and the text after them continues from there. A picture takes about 0.3-0.6 s (225-300 rows). Text-only requests are unchanged (the same tokens
   as before). Settings: [docs/SETTINGS.md](SETTINGS.md#images-on-qwen38-27b).
-- **Not yet:** a layer split over several GPUs, AMD (it compiles; untested), images on AMD; Qwen3.8-Flash-Next refuses
-  images; the MoE qwen35 models (Ornith) take the same image path but are untested (no projector file tried).
+- **Not yet:** a layer split over several GPUs, AMD (it compiles; untested), images on AMD. (From v1.3.277 Qwen3.8-Flash-Next
+  and the MoE qwen35 models Qwen3.5-122B-A10B, Ornith-1.5-35B-A3B and Cyber-Tiel read images with `abyss-vision`:
+  [SETTINGS](SETTINGS.md#images-on-the-qwen35--38-moe-models); Ornith-1.5-122B is not checked.)
 
 ## Ternary Bonsai 2.5 27B (beta)
 
@@ -1587,7 +1661,8 @@ The engine runs prism-ml's [Ternary-Bonsai-2.5-27B](https://huggingface.co/prism
 (Apache-2.0): Qwen3.8-27B (the dense `qwen35`, as [Qwen3.8-27B](#qwen38-27b-dense)) with ternary weights (-1 / 0 / 1, one FP16
 scale per 128) stored in a blockwise Hadamard basis. Two files hold the same weights: `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf`
 (6.23 GB, PTQ1_0 - five trits a byte - with the MTP block) and `Ternary-Bonsai-2.5-27B-Q2_0.gguf` (7.67 GB, Q2_0, no MTP block).
-`./setup-deepseek.sh --model bonsai27b` installs the PTQ1_0 file (`--quant Q2_0` the other) and makes the pack. Text only.
+`./setup-deepseek.sh --model bonsai27b` installs the PTQ1_0 file (`--quant Q2_0` the other) and makes the pack. Images too
+from v1.3.277 (the repo's BF16 mmproj - the same tensors as Qwen3.8-27B's, unquantized: [SETTINGS](SETTINGS.md#images-on-qwen38-27b)).
 
 - **How it runs.** The GGUF's `prism.hadamard.*` keys say which weights are rotated (401 of them: every projection, the FFN
   and the head; 1,024-value blocks, sign vectors for the widths 5,120 / 6,144 / 17,408). The engine rotates each activation
@@ -1806,7 +1881,9 @@ after the first pass - and two-stream mHC (a small router per sublayer: two inpu
 made doubly stochastic by Sinkhorn) carries the residual through the looped part. From v1.3.169 the engine runs
 [guideboardlabs' GGUFs](https://huggingface.co/guideboardlabs/SenseNova-Loop-9B-GGUF) (llama.cpp arch `sensenova_loop`) on the
 dense qwen35 path, and `./setup-deepseek.sh --model sensenova-loop-9b` installs them (Q4_K_M by default, or Q3_K_M / Q4_0 / Q8_0;
-the sampling is the GGUF's: temperature 1.0, top_p 0.95). Text only.
+the sampling is the GGUF's: temperature 1.0, top_p 0.95). Images too from v1.3.277 (sensenova's F16 mmproj with
+`abyss-vision`, as Qwen3.5's: [SETTINGS](SETTINGS.md#images-on-the-qwen35--38-moe-models); the picture's rows take their
+M-RoPE positions on the loop path too: a newspaper's headline read word for word, a photo described in English and Japanese).
 
 - **How it runs**: the second pass reads the first pass's weights but keeps its own KV rows and linear-attention state
   (each of the 56 layers has its own). RoPE has YaRN (factor 2 over 262,144) as in the file. One GPU (no layer split yet);
@@ -2066,10 +2143,12 @@ one, 16 heads); `STRATA_HY4_ENG_ASYNC=0` a token's Engram rows read before its l
 layer 0 runs, each Engram layer waiting for its own rows - the same values); `STRATA_HY4_PREFILL_ENG_ASYNC=0` a prompt
 chunk's Engram rows read before its layers start (default: read while they run, each Engram layer waiting for its own
 rows - the same rows). The Engram gate's three norms (value, key, the stream it is gated by) add FP32's machine epsilon (1.19e-7), as the model's reference code does (its `RMSNorm(eps=None)` adds that for BF16 inputs too); up to v1.3.198 Abyss added bf16's 2^-7, which shrank the small layer-1/11 streams and opened the gates 2-8x. Against the reference math on the BF16 weights (mixed 457 tokens, ja / en / code 1,024 each), KL Q8_0 1.21 / 0.46 / 1.38 / 0.36 -> 0.12 / 0.11 / 0.04 / 0.03, our 32G96G pack C 1.25 / 0.71 / 1.47 / 0.31 -> 0.57 / 0.51 / 0.74 / 0.21; JSON / code stray answers 2/48 -> 0/48. `STRATA_HY4_ENG_EPS=0.0078125` brings the old value back. Decode reads the attention's v_b as its stored Q8_0 (v1.3.231; before, a 1.1 GB F32 copy - the same tokens, the room goes to the expert pool); `STRATA_HY4_VB_Q8=0` brings the F32 copy back. `STRATA_GLM_PREFILL_PROF=1` /
-`STRATA_GLM_PROF=<n>` break the prompt / token time down by stage (`hy4_*` and the token path's stages). Images: the
-mmproj (`mmproj-Hy4-Flash-Maya-XS.gguf`) runs on strata-vision (`tools/vision/hy4v_patch.py`, applied by setup's
-vision build) with a vocab-only GGUF from `python tools/vision/hy4v_ref.py vocab --gguf <shard 1> --out <dir>/hy4-vocab.gguf`
-as its `"model"`. Not yet: the MTP drafter, AMD (HIP).
+`STRATA_GLM_PROF=<n>` break the prompt / token time down by stage (`hy4_*` and the token path's stages). Images: from v1.3.277
+`--model hy4` sets them up (AngelSlim's BF16 mmproj, strata-vision with `tools/vision/hy4v_patch.py`, the vocabulary
+written beside the pack: [SETTINGS](SETTINGS.md#images-on-hy4-flash); checked on peasantsmith's Maya-S, the same engine
+path: a newspaper's headline and date read right, a photo described in English and Japanese). By hand, a Maya mmproj
+(`mmproj-Hy4-Flash-Maya-XS.gguf`, the same tower) runs the same way with a vocab-only GGUF from
+`python tools/vision/hy4v_ref.py vocab --gguf <shard 1> --out <dir>/hy4-vocab.gguf` as its `"model"`. Not yet: the MTP drafter, AMD (HIP).
 
 ## Raon-1 mini (beta, v1.3.211)
 
@@ -2183,6 +2262,66 @@ found.
 files have no DSpark head), tool calls as OpenAI / Anthropic calls (the model's `<ernie:tool_call>` blocks come back as
 text), conversation slots, AMD (HIP).
 
+## NemoChonk-Nano (beta)
+
+The engine runs Mistral's [NemoChonk-Nano-95B-A7B-Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) ("Mistral 5 Nano"; GGUF architecture `nemochonk`: 40
+blocks over 3 residual streams, 32 of them gated-delta-product mixers and 8 attention blocks with one KV head, and a
+latent MoE of 512 experts, top 10, in 28 blocks) from third-party GGUFs, as their makers quantized them. Each is its own
+`--model`, with `--quant` where a repo has two files set up; every file is pinned to a commit and checked against its
+SHA-256. **unsloth's UD-Q4_K_XL (`--model nemochonk-nano-ud`) is the recommended file**; it, lmstudio-community's MXFP4_MOE
+(as fast) and ggml-org's MXFP4 (BF16, closest to llama.cpp, ~117 tok/s decode) are measured; the others load, but are
+not fully measured:
+
+| `--model` | file | size | experts | for |
+| --- | --- | ---: | --- | --- |
+| `nemochonk-nano-ud` | [unsloth](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF)'s `UD-Q4_K_XL` (2 shards; **recommended, measured**) | 53.4 GB | 47.9 GB, Mistral's own MXFP4; the rest Q8_0 | a 24-32 GB GPU + 64 GB RAM |
+| `nemochonk-nano` | [AtomicChat](https://huggingface.co/AtomicChat/NemoChonk-Nano-95B-A7B-GGUF)'s `IQ2_XXS` (the default) | 28.9 GB | 23.5 GB, IQ2_XXS (Q2_K down in 2 layers) | a 32 GB GPU: all in VRAM |
+| `nemochonk-nano --quant Q4_K_M` | AtomicChat's `Q4_K_M` (2 shards) | 59.1 GB | 55.7 GB, Q4_K / Q6_K | a 24-32 GB GPU + 64 GB RAM |
+| `nemochonk-nano-unc` | [AtomicChat's Uncensored](https://huggingface.co/AtomicChat/NemoChonk-Nano-95B-A7B-Uncensored-GGUF) `IQ2_XXS` (refusals edited out by its maker) | 28.9 GB | as above | a 32 GB GPU |
+| `nemochonk-nano-unc --quant Q4_K_M` | its `Q4_K_M` (2 shards) | 59.1 GB | as above | a 24-32 GB GPU + 64 GB RAM |
+| `nemochonk-nano-ggml` | [ggml-org](https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF)'s `IQ2_M` (llama.cpp's own conversion) | 37.0 GB | 29.8 GB, IQ2_S / IQ3_S | a 32 GB GPU + 32 GB RAM |
+| `nemochonk-nano-ggml --quant MXFP4` | ggml-org's `MXFP4` (every other matrix BF16) | 59.9 GB | 47.9 GB, Mistral's own MXFP4 | a 32 GB GPU + 64 GB RAM |
+| `nemochonk-nano-lms` | [lmstudio-community](https://huggingface.co/lmstudio-community/NemoChonk-Nano-95B-A7B-Preview-GGUF)'s `MXFP4_MOE` (2 shards) | 55.2 GB | 47.9 GB, Mistral's own MXFP4 | a 24-32 GB GPU + 64 GB RAM |
+
+The configs are `abyss-nemochonk-nano-ud-q4_k_xl.json`, `abyss-nemochonk-nano-iq2_xxs.json`,
+`abyss-nemochonk-nano-q4_k_m.json`, `abyss-nemochonk-nano-unc-iq2_xxs.json`, `abyss-nemochonk-nano-unc-q4_k_m.json`,
+`abyss-nemochonk-nano-ggml-iq2_m.json`, `abyss-nemochonk-nano-ggml-mxfp4.json` and
+`abyss-nemochonk-nano-lms-mxfp4_moe.json`, with the model card's sampling (temperature 1.0, top_p 1.0, min_p 0.005).
+The experts that do not fit the GPU go to the RAM tier: setup sets `STRATA_GLM_RAM_GB` by the PC's RAM (32 GB -> 20,
+64 -> 46, 96 GB and up -> 60, which holds every expert of the largest file). During decode the RAM tier's experts are
+computed on the CPU (the CPU lane, on by default; `STRATA_NC_CPU_LANE=0` sends them over PCIe instead). The "for" column
+of the files other than UD-Q4_K_XL is computed from the files' sizes, not measured.
+
+**Measured** (unsloth's UD-Q4_K_XL, RTX 5090 at PCIe Gen4 x4 + 121 GB RAM, RAM tier 60 GB):
+
+| | |
+| --- | --- |
+| quality | llama.cpp perplexity 11.7226; Abyss against llama.cpp on the same file KL 0.00134, the same top token at 98.0% |
+| decode | 156-159 tok/s (the CPU lane on); llama.cpp on the same file 90.9 tok/s (`-ncmoe 19`) |
+| prompt | 2K 1,292 tok/s, 8K 3,187, 16K 4,458, 32K 5,682, 64K 5,875 (llama.cpp pp2048: 229) |
+| load | ~65 s to the server ready |
+| server checks | Japanese, `reasoning_effort` low / high, a tool call round trip, a JSON schema, a needle at 14K and 21.8K tokens with a 32K context - all pass; the engine's own needles pass at 64K |
+
+**License:** the Mistral 5 Ecosystem Open-Weight License (`LICENSE.md` in each repo): open for use and self-hosting;
+offering the model as a service to others, or use by an organisation with more than $1B of yearly revenue, needs a
+commercial license from Mistral.
+
+**In this version** prompts go through a batched prompt path (the gated delta product in chunks, the DSA indexer, the
+lend shadow), and the context is **32,768 tokens**: the engine has the DSA indexer, the server was measured at 32K (setup
+writes `--max-context 32768` and holds a longer `--context` to it) and the engine was checked with prompts to 64K. The
+MTP draft block is opt-in and experimental: with the CPU lane on it makes decode slower (about half the speed), so leave it off (`STRATA_NC_MTP=1`; unsloth's `mtp/` folder
+is read when it is beside the quant's). Not yet: images, conversation slots, a layer split across GPUs, AMD (HIP).
+
+**The chat template.** ggml-org's and lmstudio-community's files carry Mistral's template (tools, reasoning between
+`[THINK]` and `[/THINK]`, `reasoning_effort` low / high / max in `[MODEL_SETTINGS]`, high when absent). AtomicChat's
+files carry a simplified one - system / user / assistant text only: no tools, no `[THINK]`, `reasoning_effort` low by
+default - which the server does not read as the model's template. Setup therefore puts Mistral's template into those
+packs (`tokenizer/chat_template.jinja`) and keeps AtomicChat's beside it as `chat_template.gguf.jinja`.
+
+**Thinking.** The model has no thinking off: the server's `"none"` (and `enable_thinking: false`) is the template's
+`low`, medium / high are `high`, xhigh / max are `max`. The model opens its reasoning itself with `[THINK]`, or answers
+at once; a turn ends at `</s>`. Tool calls (`[TOOL_CALLS]name[ARGS]{...}`) come back as OpenAI / Anthropic calls.
+
 ## Gemma 4 26B-A4B (beta)
 
 The engine runs Google's Gemma 4 26B-A4B-it (GGUF architecture `gemma4`: 25 sliding-window layers of 1,024 positions
@@ -2204,6 +2343,36 @@ back as OpenAI / Anthropic tool calls; results go back in the same turn as `<|to
 and checks: 202 tok/s decode on an RTX 5090 (UD-Q4_K_XL, 4K prompt, all in VRAM), 173 held to 12 GB; prompts run
 token by token for now ([docs/MODELS](MODELS.md#gemma-4-26b-a4b-beta)). Not yet: the repo's MTP drafter, images, AMD
 (HIP).
+
+## Muse-Glimmer-1.5-30B (beta)
+
+The engine runs Meta's Muse-Glimmer-1.5-30B (Apache-2.0; GGUF architecture `muse-glimmer`): a dense 28B model with 52
+layers, 39 with a 2,048-position sliding window (RoPE) and 13 with global attention (no RoPE), GQA 32 / 2 with q / k
+norms, a sigmoid output gate per channel, sandwich norms and a logit softcap. `./setup-deepseek.sh --model muse-glimmer`
+sets up unsloth's [GGUF](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF) at commit `29b3d2c` - `UD-Q4_K_XL`
+(15.7 GB, the default) or `--quant Q8_0` (29.6 GB) - checked against Hugging Face's SHA-256, the pack, and a config with
+the model card's sampling (temperature 1.0, top_p 0.95, top_k 64). The FFN rows that do not fit the GPU go to RAM.
+NVIDIA only, one GPU, text only (the repo's mmproj is not read).
+
+**Speed and quality.** RTX 5090, all in VRAM; decode tok/s after a short chat prompt without drafts, prompts tok/s;
+llama.cpp is llama-bench on the same file:
+
+| file | decode, Abyss / llama.cpp | prompt 2K / 8K / 32K, Abyss | llama.cpp |
+| --- | ---: | ---: | ---: |
+| `UD-Q4_K_XL` | 87 / 85 | 4,427 / 4,283 / 3,920 | 4,223 / 4,006 / 3,738 |
+| `Q8_0` | 53 / 53 | 4,229 / 4,053 / 3,812 | 4,104 / 3,918 / 3,665 |
+
+KL against llama.cpp on the same file (UD-Q4_K_XL, 4,599 positions): 0.00037, the same top token 99.3%.
+
+**Drafts.** The n-gram drafts are on by default. The repo's DFlash-2 drafter is opt-in: download
+`dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf` from the same repo and set `STRATA_MUSE_DFLASH=<the file>` in the config's env.
+It takes about 3.1 GB of VRAM; when the FFN would not fit beside it (Q8_0 on a 32 GB GPU) the drafter is dropped and the
+model runs without it. UD-Q4_K_XL, 128-512 greedy tokens: 102-178 tok/s (code fastest, Japanese slowest); the output is
+the same as without drafts.
+
+**Server.** `reasoning_effort` low / medium / high / xhigh (default xhigh, the template's own); thinking cannot be turned
+off. The model addresses each message: `self` is the reasoning (`reasoning_content`), `commentary` and `user` the answer.
+Tool calls in the model's `atem` form come back as OpenAI / Anthropic tool calls. Not yet: images, conversation slots.
 
 ## Xing4.1-Preview (beta)
 
@@ -2500,7 +2669,7 @@ Environment variables for the engine, in the config's `"env"` block (all of Maya
 | `STRATA_GLM_WARM` | on | `0`: no warm-up at start (the tiers fill as experts are used; the first answers are slower) |
 | `STRATA_GLM_RAM_GB` | from free RAM | a fixed size of the pinned RAM tier in GB. A larger tier cuts SSD waits but gives the CPU lane those experts: on a DDR4 desktop with V4.1, 80 -> 88 GB cut SSD waits 11.1 -> 8.7 ms a token, the lane rose 9.4 -> 10.6 ms, decode +3% (docs/BENCH). V4.1 1214 132G on an RTX 5090 (Gen4 x4) + 121 GB: 60 -> 80 -> 90 GB decode +11-12% / +16-19%, an 8.8K prompt 488 -> 663 -> 817 tok/s (docs/deepseek41). Keep about 30 GB of RAM free: the tier is pinned, so past that the whole PC freezes instead of an OOM kill (100 GB on that 121 GB box). The setup writes RAM - 34 GB for V4.1; `--env STRATA_GLM_RAM_GB=<n>` or the config's "env" sets your own |
 | `STRATA_GLM_PIN_CAP_GB` | off | a test hook: the RAM tier and the pinned buffers beside it fail to allocate once their total would pass this many GB, as a GPU driver whose pinnable limit runs out before the RAM does (AMD on Windows, #49). The start then shows what it does in that case: the small buffers are pinned before the tier, the tier shrinks to what is left, and when a 512 MB spare no longer fits after it the tier gives slots back (`gave back ... GB of RAM-tier slots` in the log) instead of stopping |
-| `STRATA_GLM_EXPERT_HELPER` / `_GIB` | off / 13 GiB | DeepSeek V4.1, CUDA: a separate visible GPU index (e.g. `1`) and its resident Decode-expert pool budget. `0` disables it. Prefill stays on the primary; absent hardware, a pool that cannot fit, or a helper error retains CPU execution. Requires an unsplit native pack and CPU lane, with layer graphs off; DSpark verify windows use it too (v1.3.94). [Configuration and limits](EXPERT_HELPER.md) |
+| `STRATA_GLM_EXPERT_HELPER` / `_GIB` | off / 13 GiB | DeepSeek V4.1, CUDA and (from this version, not yet run on two Radeons) HIP: a separate visible GPU index (e.g. `1`) and its resident Decode-expert pool budget. `0` disables it. Prefill stays on the primary; absent hardware, a pool that cannot fit, or a helper error retains CPU execution. Requires an unsplit native pack and CPU lane, with layer graphs off; DSpark verify windows use it too (v1.3.94). [Configuration and limits](EXPERT_HELPER.md) |
 | `STRATA_GLM_RAM_HEADROOM_GB` | 6 (16 with unified memory) | RAM left free for the system when the RAM tier is sized; the AMD setup writes 16 into its configs |
 | `STRATA_PAGEFILE_GROWTH` | on | Windows: the RAM tier (and the other checks of free RAM) counts the commit a page file can still gain by growing - a system-managed one up to 3 x RAM or 4 GB, at most 1/8 of its drive, one with initial < maximum up to its maximum, never past the drive's free space less 1 GB. Before v1.3.174 only its current size counted: with a page file of 8 GB initial / 32 GB maximum the tier came out several GB smaller than the free RAM. `0` = the current size only, as before. A fixed-size page file (initial = maximum) is not affected |
 | `STRATA_GLM_RAM_FRAC` | 0.73 | Linux, a discrete GPU, no `STRATA_GLM_RAM_GB`: the RAM tier pins at most the larger of this share of the RAM and the RAM less `STRATA_GLM_RAM_KEEP_GB` (on machines of 100 GiB of RAM or more; smaller ones keep the share alone, as before). More than ~73% pinned thrashed a 94 GB machine. Set on its own, the share alone caps the tier (the behaviour before the keep). Held to 0.05..0.95 (a value that would lift the cap is clamped, with a line in the log) |
@@ -2685,6 +2854,7 @@ Environment variables for the engine, in the config's `"env"` block (all of Maya
 | `STRATA_DS41_ENGRAM_STORE`, `STRATA_DS41_ENGRAM_STORE_THREADS` | 1, 64 | DeepSeek V4.1: a prompt chunk's Engram rows read into a per-chunk row store by their own threads (64) in the order the two Engram layers take them, as soon as the chunk's row numbers are known, then the next chunk's behind it (v1.3.151; the layers used to read most rows a 256-token block at a time while the GPU waited - 11.4 s of a 128K prompt). The rows and outputs are the same. RAM: the raw rows of two chunks (~0.45 GB at 32K-token chunks). RTX 5090 + 123 GB, iGPU off, V4.1 JA256, with STRATA_DS4_PATTN's kernel, medians vs v1.3.150: prompts 32K / 64K / 128K 1,508 / 2,296 / 3,304 -> 2,590 / 3,535 / 4,265 tok/s (+72% / +54% / +29%), decode unchanged. `STRATA_DS41_ENGRAM_STORE=0`: the row-cache prefetch (STRATA_DS41_ENGRAM_PREFETCH) and block reads as before |
 | `STRATA_DS41_ENGRAM_AHEAD` | on | DeepSeek V4.1: the prefetch threads also read the next prompt chunk's Engram rows after the current chunk's (JA256 4K: the second chunk's layer 1 425 -> 74 ms; same output; v1.3.144); `0`: each chunk's own rows only |
 | `STRATA_DS41_ENGRAM_KEEPAWAKE` | 1000 | DeepSeek V4.1, Linux: while decode tokens come, one thread reads a 4 KiB block of the first Engram table (O_DIRECT) every this many us, so the SSD does not drop into a slower state in the ~15 ms between two tokens' row reads (an NVMe drive idle for 20 ms answered a 4 KiB read 3-4x slower: p50 140 -> 440 us). Stops 200 ms after the last token. RTX 5090 + Lexar NM790, V4.1 JA256, p4k + 512 tokens: the wait for the first table's rows 836-1,038 -> 616-807 us a token (mean), decode median 64.0 -> 65.4 tok/s (+2%). The rows and outputs are the same; costs ~4 MB/s of reads while generating. `0`: off |
+| `STRATA_DS41_ENGRAM_DIRECT` | off | DeepSeek V4.1, Linux: the Engram rows read with O_DIRECT (the 4 KB blocks around a row into an aligned per-thread buffer), so the 100+ GB tables do not go through the page cache and push out the dense tier's mapped rows. A refused O_DIRECT open or a failed read falls back to the buffered pread. RX 9070 XT 16 GB, 62 GB RAM, 1214 UD-IQ2_XXS, DENSE_TIER 1: a 200K prompt 1,389 -> 1,694 tok/s, the same answers (#80, #82) |
 | `STRATA_DS4_SPEC` | 1 (on) | speculative decoding from the prompt and the answer: draft tokens a step (1-3; 1 is the fastest measured); `0` off |
 | `STRATA_DS4_SPEC_GATE` | on | drop a draft while the request's acceptance does not pay for the verify window; `0`: always draft |
 | `STRATA_DS4_SPEC_ADAPT` | on for DeepSeek V4 0731 and V4.1 1017 (and GLM-5.3-Flash when `STRATA_GLM_WINDOW` is on), off for the other models | without a drafter: up to 5 n-gram drafts a window, each position used while its share right holds, the width by `STRATA_DS4_SPEC_COST` (v1.3.145; the DSpark decode's repeats alone) instead of one draft a window and the gate. V4 0731: edit / swe-bench text +20.9 / +11.9%, prose +0.5 / -1.7%; V4.1 JA256 with its pipelined window (v1.3.146): edit / swe-bench text +28.8 / +19.8%, prose +1.0 / -0.7%. `0` / `1` force it |
@@ -2717,7 +2887,7 @@ Environment variables for the engine, in the config's `"env"` block (all of Maya
 | `STRATA_INK_DSPARK_DEFER` | 1 | the drafter's context rows of single tokens wait in its accumulators (up to 64) and go in one pass before the next draft, verify window or prompt chunk, instead of a commit (~12 small launches) behind every token; the same rows, the same drafts. Where the gate rests the drafter (prose / Japanese) the commits mostly go: RTX 5090, deterministic prose 175.1 -> 176.3 tok/s. `0`: a commit after every token |
 | `STRATA_INK_DSPARK_GATE` | 1 | the drafter's gate: every 16 drafted steps, their tokens over their time (the drafting + the token or window) are set against the single token's; when drafting lost, the drafter rests for 32, 64 .. 512 steps (a token at a time; prompt-lookup repeats still tried), then measures again. The single token's rate is measured on plain steps (`STRATA_INK_DSPARK_PROBE`). Inkling's token is one CUDA graph (~5.4 ms on an RTX 5090), so a draft's ~1.1 ms does not pay on prose / Japanese. The kept tokens are the target's either way. Also Qwen4-35B-A3B's DFlash 2 drafter (v1.3.246; without the early rule, `STRATA_INK_DSPARK_GATE_EARLY`). `0`: draft every step |
 | `STRATA_Q4X_DFLASH_NGRAM` | 1 | Qwen4-35B-A3B's DFlash 2: while the gate or the CJK rule rests the drafter, a prompt-lookup repeat's window is sized by the window cost table, as without a drafter (v1.3.248). `0`: only repeats whose first draft's share right is >= `STRATA_DS4_DSPARK_NGRAM_P`, as v1.3.246 |
-| `STRATA_Q35_MTP_K` | 4 for Qwen4-35B-A3B / Qwen3.8-Flash-Next (`qwen4exp`), 2 for Qwen4 on HIP (v1.3.255), 1 for Ling, else 3 | the MTP / NextN block's drafts a window at most (1-5); the chain stops earlier at the first draft below `STRATA_Q35_MTP_MIN` (Qwen4: 0.75). HIP: an AI PRO R9700's verify window costs 5-7 ms a column, so deeper drafts do not pay - Qwen4-35B-A3B UD-Q4_K_XL, 512 tokens, median of 3 interleaved rounds: code 101.4 -> 103.5 tok/s, English 94.3 -> 96.1, Japanese 92.0 -> 92.3 (2 against 4; the same md5). Qwen3.8-Flash-Next (told apart by n_embd 2560 / hyper-connection rank 320) keeps 4 on HIP; CUDA is unchanged |
+| `STRATA_Q35_MTP_K` | 4 for Qwen4-35B-A3B / Qwen3.8-Flash-Next (`qwen4exp`), 2 for Qwen4 on HIP (v1.3.255), 1 for Ling and NemoChonk, else 3 | the MTP / NextN block's drafts a window at most (1-5); the chain stops earlier at the first draft below `STRATA_Q35_MTP_MIN` (Qwen4: 0.75). HIP: an AI PRO R9700's verify window costs 5-7 ms a column, so deeper drafts do not pay - Qwen4-35B-A3B UD-Q4_K_XL, 512 tokens, median of 3 interleaved rounds: code 101.4 -> 103.5 tok/s, English 94.3 -> 96.1, Japanese 92.0 -> 92.3 (2 against 4; the same md5). Qwen3.8-Flash-Next (told apart by n_embd 2560 / hyper-connection rank 320) keeps 4 on HIP; CUDA is unchanged |
 | `STRATA_Q4X_DFLASH_FALLBACK` | 1 | Qwen4-35B-A3B: a DFlash 2 (`STRATA_Q4X_DFLASH`) the engine refuses at load hands the drafting to the MTP block (`STRATA_Q4X_MTP`'s value, else the model file's own block; a file without one runs without a drafter) (v1.3.256, issue #71). `0`: no drafter then, as before |
 | `STRATA_Q4X_DFLASH_N` | the drafter's block size - 1 (7 for Qwen4-35B-A3B's DFlash 2); 3 for Qwen4 on HIP (v1.3.255) | DFlash 2's drafts a step at most (1-7); the decode cuts the width further by the drafts' confidences against the measured window times. HIP, AI PRO R9700, Qwen4-35B-A3B UD-Q4_K_XL, median of 3 interleaved rounds: code 109.2 -> 113.2 tok/s, English 91.2 -> 94.2, Japanese 95.5 -> 95.5 (3 against 7; the same md5). Qwen3.8-Flash-Next keeps its own on HIP; CUDA is unchanged |
 | `STRATA_Q4X_DFLASH_FAST` | 1 | with a DFlash 2 drafter on `qwen4exp` (Qwen4-35B-A3B, Qwen3.8-Flash-Next), the token keeps `STRATA_Q4X_EARLY_BOUNDARY` and `STRATA_Q4X_PLE_SPEC` (a verify window right after skips the boundary the token already ran). Timing only (v1.3.248). `0`: both off with the drafter, as v1.3.246 |
@@ -2740,6 +2910,9 @@ Environment variables for the engine, in the config's `"env"` block (all of Maya
 | `STRATA_INK_DECODE_ATTN` | 1 | Inkling 2 Mini decode (CUDA, sm_80 and newer): the global layers' attention of a token, a verify window's rows and `--parallel`'s batched rows past `STRATA_INK_DECODE_ATTN_FROM` keys runs on a tensor-core split-K kernel. A block takes a KV head's split of keys for all the rows (a window's K / V tiles read once, not once a row), q and the probabilities each enter the MMAs as an FP16 pair (the value and its remainder, about F32), F32 sums, the bias in F32: only the sum order changes. A window row and a batch row give the decode token's bits at their position (drafting keeps the same tokens). RTX 5090, UD-Q4_K_XL, no drafter: after a 64K prompt 147.3 -> 150.9 tok/s, 128K 105.5 -> 113.6, 165K 95.5 -> 106.3 (with the DSpark drafter 165K 107.8 -> 120.8; median of 3, 512 tokens); one kernel call at 165K 574 -> 417 us, a 8-row window 1,388 -> 447 us. `0`: the old kernel at every length (the old bits). AMD keeps the old kernel |
 | `STRATA_INK_DECODE_ATTN_FROM` | 65536 | the keys a row has past which `STRATA_INK_DECODE_ATTN`'s kernel takes it; at and below it the old kernel and the old bits (RTX 5090: 32K 170.5 -> 166.1 tok/s with the new kernel, so it starts above 64K) |
 | `STRATA_LING_MTP` | off | Ling-3.2-air: the GGUF's NextN block (blk.42) drafts tokens that the verify window checks against the model, so the kept tokens are the model's (greedy md5 equal to off; the KDA layers' states are snapshotted before a window and replayed for the kept columns). `1`: `<pack>/nextn.gguf` (2.11 GB; bartowski's Q4_0 experts repacked to Q5_0 with the same values, no ggml needed), which setup writes beside the pack from v1.3.215 (`./setup-deepseek.sh --model ling32air` again for an existing pack; by hand: `.venv/bin/python tools/nextn_pack.py --gguf <first shard> --out <pack>/nextn.gguf --experts q5_0`); `<path>`: that file. `STRATA_Q35_MTP_K` drafts a window (1 for Ling: RTX 5090 + RAM, bartowski Q4_K_M, code / prose / ja / edit after 4K and 16K, 3 runs each: decode +3 to +16% against off with 1, -5 to +15% with 2 or 3). Prompts 6-8% slower (the block's rows). Off by default: measured on one box only (the 5090 held 66% of the expert reads), and the file is an extra step |
+| `STRATA_MUSE_DFLASH` | off | Muse-Glimmer-1.5-30B: the path of the repo's DFlash-2 drafter (`dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf`). It drafts up to 7 tokens a step and the verify window checks them, so the output stays the same. About 3.1 GB of VRAM; dropped when the FFN would not fit beside it (Q8_0 on a 32 GB GPU). UD-Q4_K_XL on an RTX 5090: 102-178 tok/s against 87 without drafts |
+| `STRATA_NC_CPU_LANE` | on | NemoChonk-Nano decode: the RAM tier's experts computed on the CPU (the CPU lane). `0`: off - they go over PCIe to the GPU, as before the lane (the measured decode, 156-159 tok/s on unsloth's UD-Q4_K_XL, is with it on) |
+| `STRATA_NC_MTP` | off | NemoChonk-Nano, `1`: the MTP block (blk.40) drafts the next token and a verify window checks it against the model, so the tokens kept are the model's (greedy output the same on and off with `STRATA_DETERMINISTIC=1`, which turns the CPU lane off: unsloth's UD-Q4_K_XL, ggml-org's MXFP4, a BF16 + MXFP4 conversion; with the lane on, the window's columns run their experts on the GPU and the single tokens on the CPU, so a near-tie can round the other way and a long greedy answer part from the MTP-off one). The engine reads the block from a GGUF, the pack stays as it is: the model's own file when it has the block (ggml-org, lmstudio-community), else a separate one - unsloth's `mtp/mtp-…-BF16.gguf` is found by itself beside the quant's folder, `STRATA_GLM_MTP_GGUF=<file>` names one (also for AtomicChat's files, which have none). It drafts 1 token a step (`STRATA_Q35_MTP_K`). **Opt-in because it makes decode slower**: the CPU lane computes a single token's RAM-tier experts on the CPU, but a window's columns fetch theirs over PCIe. unsloth's UD-Q4_K_XL, RTX 5090 (PCIe Gen4 x4) + RAM tier 60 GB, the lane on, 128 greedy tokens, off -> 1 draft: code 158.2 -> 70.2 tok/s, prose 157.8 -> 62.7, Japanese 152.3 -> 88.6, after an 8K prompt 110.0 -> 48.5 (68-78% of the drafts kept; 2 drafts no better). The block takes a layer's share of the expert pool. (Runs that share the pack's usage profile are not comparable one after another: the profile learns the prompt, and the later run wins - that order gave 72.9 -> 99.4 here.) |
 | `STRATA_RAON_EFFORT` | auto | Raon-1 (raon1): the reasoning-effort steering vector added to layers 12/14/16/18/20's MoE output, times alpha. `auto`: the model code's rule - a prompt whose last `<think>` is closed at once (thinking off) 0.1, else the GGUF's default effort (high: 0.05). A name from the GGUF (`low` 0.3, `medium` 0.1, `high` 0.05, `xhigh` 0.02, `max` 0), `none` (0.1) or a number sets it for every prompt. The server sends each request's `reasoning_effort` as its own value (it comes before this variable); a conversation steered with another alpha is read again, not reused |
 | `STRATA_RAON_PROMPT_ATTN` | 1 | Raon-1: the prompt's MLA attention on tensor cores (40 heads, sm_80+). `0`: a row at a time through the token path's kernels (slower; a check) |
 | `STRATA_LING_PROMPT_ATTN` | 1 | Ling-3.2-air prompts (CUDA, sm_80 and newer): the MLA layers' prompt attention on a tensor-core flash kernel (FP16 products, F32 sums, an online softmax, the per-head gate applied on the way); its accumulator layout is checked once and a mismatch falls back. `0`: one row at a time (the decode kernel per row) |
