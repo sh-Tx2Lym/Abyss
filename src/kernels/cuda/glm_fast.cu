@@ -5672,6 +5672,31 @@ int mv_split_rule(int type, int n_out) {
 #endif
 }
 
+#if defined(STRATA_USE_HIP)
+// may this HIP mvn_mv call read its weights once for all columns and still give every column mv()'s sums?
+// Yes where mv() does not fuse it (mv's rule: STRATA_GLM_MV_FUSE on, 2+ jobs, mixed types, <= 8192 rows, no EXL3):
+// then mv() takes the typed kernels with the same split rule, or the one-warp-a-row ones, as mvn_mv's CUDA path.
+// STRATA_GLM_MVN_MV_HIP: 0 (default) a mv() a column as before; 1 lone jobs only (the output head); 2 every call mv()
+// does not fuse
+static bool mvn_mv_hip_one_read(const MvJob* jobs, int n) {
+    static const int mode = [] { const char* v = getenv("STRATA_GLM_MVN_MV_HIP"); return v ? std::atoi(v) : 0; }();
+    if (mode <= 0) return false;
+    for (int i = 0; i < n; ++i)
+        if (jobs[i].type == exl3::kTypeEXL3) return false;
+    if (n == 1) return true;
+    if (mode < 2) return false;
+    static const bool fuse = getenv("STRATA_GLM_MV_FUSE") == nullptr || std::atoi(getenv("STRATA_GLM_MV_FUSE")) != 0;
+    if (!fuse) return true;
+    int rows = 0;
+    bool mixed = false;
+    for (int i = 0; i < n; ++i) {
+        rows += jobs[i].n_out;
+        mixed = mixed || jobs[i].type != jobs[0].type;
+    }
+    return !(mixed && rows <= 8192);
+}
+#endif
+
 bool mvn_mv(const MvJob* jobs, int n, int nc, cudaStream_t s) {
     if (nc == 1) return mv(jobs, n, s);
     if (n <= 0 || n > kMaxMvJobs || nc < 1) return false;
@@ -5698,8 +5723,11 @@ bool mvn_mv(const MvJob* jobs, int n, int nc, cudaStream_t s) {
         return true;
     };
 #if defined(STRATA_USE_HIP)
-    return per_column(jobs, n);   // (HIP's mv fuses small calls of mixed types: not reproduced here)
-#else
+    // HIP's mv fuses small calls of mixed types (mv_kernel_gs, 4 warps a row): not reproduced here, those calls go a
+    // mv() a column.  A call mv() does not fuse takes the typed / one-warp-a-row kernels as on CUDA, so the one-launch
+    // path below gives it the same sums (STRATA_GLM_MVN_MV_HIP).
+    if (!mvn_mv_hip_one_read(jobs, n)) return per_column(jobs, n);
+#endif
     if (nc > 8) {   // (runs of up to 8 columns: a column's sum does not depend on the run)
         for (int c0 = 0; c0 < nc; c0 += 8) {
             const int take = std::min(8, nc - c0);
@@ -5899,7 +5927,6 @@ bool mvn_mv(const MvJob* jobs, int n, int nc, cudaStream_t s) {
     if (no > 0 && !per_column(other, no)) return false;
     launch_check("mvn_mv");
     return true;
-#endif
 }
 
 bool mv(const MvJob* jobs, int n, cudaStream_t s) {
