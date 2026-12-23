@@ -24,6 +24,23 @@
 #include <cuda_runtime.h>
 #if !defined(STRATA_USE_HIP)
 #include <cuda.h>
+#else
+// HIP's virtual memory API under the CUDA driver API's names (hipMem* has the same shape)
+#include <hip/hip_runtime.h>
+using CUresult = hipError_t;
+using CUdeviceptr = hipDeviceptr_t;
+using CUmemGenericAllocationHandle = hipMemGenericAllocationHandle_t;
+using CUmemAllocationProp = hipMemAllocationProp;
+using CUmemAccessDesc = hipMemAccessDesc;
+using CUmemAllocationGranularity_flags = hipMemAllocationGranularity_flags;
+using CUdevice = hipDevice_t;
+using CUdevice_attribute = hipDeviceAttribute_t;
+#define CUDA_SUCCESS hipSuccess
+#define CU_MEM_ALLOCATION_TYPE_PINNED hipMemAllocationTypePinned
+#define CU_MEM_LOCATION_TYPE_DEVICE hipMemLocationTypeDevice
+#define CU_MEM_ACCESS_FLAGS_PROT_READWRITE hipMemAccessFlagsProtReadWrite
+#define CU_MEM_ALLOC_GRANULARITY_MINIMUM hipMemAllocationGranularityMinimum
+#define CU_DEVICE_ATTRIBUTE_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED hipDeviceAttributeVirtualMemoryManagementSupported
 #endif
 
 #include <algorithm>
@@ -46,7 +63,6 @@ constexpr int64_t kMinTokens = 32768;
 size_t up(size_t b, size_t g) { return (b + g - 1) / g * g; }
 }  // namespace
 
-#if !defined(STRATA_USE_HIP)
 namespace {
 // the driver's virtual memory entry points through the runtime (no link against libcuda)
 struct Vmm {
@@ -63,6 +79,19 @@ struct Vmm {
     bool ok = false;
 };
 
+#if defined(STRATA_USE_HIP)
+const Vmm& vmm() {   // HIP links the functions directly
+    static const Vmm v = [] {
+        Vmm a;
+        a.reserve = hipMemAddressReserve; a.addr_free = hipMemAddressFree; a.create = hipMemCreate;
+        a.release = hipMemRelease; a.map = hipMemMap; a.unmap = hipMemUnmap; a.access = hipMemSetAccess;
+        a.gran = hipMemGetAllocationGranularity; a.dev_get = hipDeviceGet; a.dev_attr = hipDeviceGetAttribute;
+        a.ok = true;
+        return a;
+    }();
+    return v;
+}
+#else
 template <class F>
 bool entry(const char* name, F& fn) {
     void* p = nullptr;
@@ -92,6 +121,7 @@ const Vmm& vmm() {
     }();
     return v;
 }
+#endif
 
 CUmemAllocationProp prop_of(int dev) {
     CUmemAllocationProp p;
@@ -102,7 +132,6 @@ CUmemAllocationProp prop_of(int dev) {
     return p;
 }
 }  // namespace
-#endif
 
 struct Glm5Model::ElasticKv {
     struct Chunk {
@@ -145,7 +174,6 @@ struct Glm5Model::ElasticKv {
         for (const auto& r : kv) t = std::min<int64_t>(t, r.row > 0 ? (int64_t) (r.mapped / r.row) : ctx);
         return t;
     }
-#if !defined(STRATA_USE_HIP)
     // maps [off, off + size) of the reservation at va: one physical piece; false (nothing held) when it did not
     bool map_piece(unsigned long long va, size_t off, size_t size, std::vector<Chunk>& out) {
         const Vmm& v = vmm();
@@ -182,7 +210,6 @@ struct Glm5Model::ElasticKv {
         }
         return freed;
     }
-#endif
 };
 
 bool Glm5Model::ekv_on() const { return ekv_ != nullptr; }
@@ -203,6 +230,10 @@ bool Glm5Model::ekv_kv_setup(const std::vector<size_t>& rows, std::vector<void*>
     ptrs.clear();
     const char* ev = getenv("STRATA_GLM_KV_ELASTIC");
     if (ev != nullptr && ev[0] != '\0' && std::atoi(ev) == 0) return false;   // --kv-elastic 0: the fixed layout
+#if defined(STRATA_USE_HIP)
+    // on HIP only when asked for (--kv-elastic 1 / 2 in the config); the default stays fixed
+    if (ev == nullptr || ev[0] == '\0') return false;
+#endif
     if (rows.empty()) return false;
     const int64_t ctx = std::max<int64_t>(max_ctx_, 1), kmin = ekv_min_tokens();
     const auto fixed = [&](const char* why) {
@@ -213,9 +244,6 @@ bool Glm5Model::ekv_kv_setup(const std::vector<size_t>& rows, std::vector<void*>
     // (STRATA_GLM_KV_ELASTIC=2, a test: the caches on the API but mapped whole - nothing lent)
     const bool whole = ev != nullptr && std::atoi(ev) == 2;
     if (ctx <= kmin && !whole) return false;   // (the whole context is within --kv-min: nothing to lend)
-#if defined(STRATA_USE_HIP)
-    return fixed("HIP has no elastic KV yet (CUDA's virtual memory API)");
-#else
     if (n_parts_ > 1 || split_next_ != nullptr || l0_ != 0 || l1_ != g_.n_layers)
         return fixed("a split across GPUs");
     if (fast_ != nullptr && fast_->unified_memory) return fixed("unified memory");
@@ -230,6 +258,14 @@ bool Glm5Model::ekv_kv_setup(const std::vector<size_t>& rows, std::vector<void*>
     size_t gran = 0;
     if (v.gran(&gran, &p, CU_MEM_ALLOC_GRANULARITY_MINIMUM) != CUDA_SUCCESS || gran == 0)
         return fixed("no allocation granularity");
+#if defined(STRATA_USE_HIP)
+    // HIP's minimum is 4 KiB (CUDA's 2 MiB) - the pool's 3 GB became ~800K pieces, a minute to
+    // unmap at exit and seconds on every give-back.  The recommended one (2 MiB) is CUDA's minimum.
+    {
+        size_t rec = 0;
+        if (v.gran(&rec, &p, hipMemAllocationGranularityRecommended) == CUDA_SUCCESS && rec > gran) gran = rec;
+    }
+#endif
     auto* E = new ElasticKv();
     E->dev = dev_;
     E->gran = gran;
@@ -265,16 +301,10 @@ bool Glm5Model::ekv_kv_setup(const std::vector<size_t>& rows, std::vector<void*>
                  dev_, E->kv.size(), (double) E->kv_cap / G, (long long) ctx, (double) E->kv_mapped / G,
                  (long long) E->tok, (long long) kmin, (double) ekv_lendable() / G);
     return true;
-#endif
 }
 
 // maps every cache up to `tokens` positions (the new memory zeroed, as the fixed layout's is at load)
 bool Glm5Model::ekv_kv_map(int64_t tokens, std::string& err) {
-#if defined(STRATA_USE_HIP)
-    (void) tokens;
-    err = "elastic KV on HIP";
-    return false;
-#else
     ElasticKv* E = ekv_;
     tokens = std::min<int64_t>(tokens, E->ctx);
     for (auto& R : E->kv) {
@@ -295,13 +325,11 @@ bool Glm5Model::ekv_kv_map(int64_t tokens, std::string& err) {
     }
     E->tok = E->tokens_held();
     return true;
-#endif
 }
 
 void Glm5Model::ekv_destroy() {
     ElasticKv* E = ekv_;
     if (E == nullptr) return;
-#if !defined(STRATA_USE_HIP)
     cudaSetDevice(dev_);
     cudaDeviceSynchronize();
     const Vmm& v = vmm();
@@ -309,7 +337,6 @@ void Glm5Model::ekv_destroy() {
     for (auto& L : E->pl) E->unmap_from(E->p_va + L.off, L.ch, 0);
     if (E->kv_va != 0) v.addr_free((CUdeviceptr) E->kv_va, E->kv_va_size);
     if (E->p_va != 0) v.addr_free((CUdeviceptr) E->p_va, E->p_va_size);
-#endif
     delete E;
     ekv_ = nullptr;
 }
@@ -319,10 +346,6 @@ void Glm5Model::ekv_destroy() {
 // allocates the pool as before and the KV maps whole (ekv_kv_all)
 bool Glm5Model::ekv_pool_layout(std::vector<int>& slots, const std::vector<size_t>& stride, size_t guard, bool zero,
                                 int cap_slots, std::vector<uint8_t*>& base, std::string& err) {
-#if defined(STRATA_USE_HIP)
-    (void) slots; (void) stride; (void) guard; (void) zero; (void) cap_slots; (void) base; (void) err;
-    return false;
-#else
     ElasticKv* E = ekv_;
     if (E == nullptr) return false;
     const size_t lend = ekv_lendable();
@@ -396,7 +419,6 @@ bool Glm5Model::ekv_pool_layout(std::vector<int>& slots, const std::vector<size_
         slots[(size_t) L.il] = L.core + L.e;
     }
     return true;
-#endif
 }
 
 // the pool could not take the lendable bytes (no MoE pool, its pieces did not map, nothing to give): the KV maps
@@ -413,10 +435,6 @@ bool Glm5Model::ekv_kv_all(std::string& err) {
 // live elastic ranks -> r: down, the ranks' experts leave (lend_slots) and their pieces unmap; up, the pieces map again
 // and the slots are free (misses refill them)
 bool Glm5Model::ekv_pool_ranks(int r, std::string& err) {
-#if defined(STRATA_USE_HIP)
-    (void) r; (void) err;
-    return true;
-#else
     ElasticKv* E = ekv_;
     FastState* F = fast_;
     if (E == nullptr || !E->pool_on || F == nullptr) return true;
@@ -493,7 +511,6 @@ bool Glm5Model::ekv_pool_ranks(int r, std::string& err) {
     std::fprintf(stderr, "glm elastic: CUDA%d expert pool +%lld slots (%d -> %d elastic a layer)\n", dev_,
                  (long long) back, r0, got);
     return true;
-#endif
 }
 
 int Glm5Model::ekv_pool_core(int il) const {
@@ -511,10 +528,6 @@ void Glm5Model::ekv_reset_mark() {
 bool Glm5Model::kv_ensure(int64_t end, std::string& err) {
     ElasticKv* E = ekv_;
     if (E == nullptr) return true;
-#if defined(STRATA_USE_HIP)
-    (void) end; (void) err;
-    return true;
-#else
     const double G = 1073741824.0;
     const int64_t want = std::min<int64_t>(E->ctx, std::max<int64_t>(E->min_tok, (end + kMargin + kStep - 1) / kStep * kStep));
     if (E->shrink_pending) {   // a new conversation: the KV past what this one needs goes, the weights come back
@@ -589,7 +602,6 @@ bool Glm5Model::kv_ensure(int64_t end, std::string& err) {
                  (double) E->kv_mapped / G, (double) E->kv_cap / G, (double) E->lent() / G, ms(t_ev, t_map),
                  ms(t_map, t_end));
     return true;
-#endif
 }
 
 // the dense path's elastic layers count as lent bytes (q35d_elastic_*): their pieces are this reservation's too
